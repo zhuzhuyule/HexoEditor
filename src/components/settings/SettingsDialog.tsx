@@ -25,6 +25,7 @@ import {
 import * as React from "react";
 import { useEffect, useRef, useState } from "react";
 
+import { ThemeSettingsSection } from "@/components/settings/ThemeSettingsSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -852,6 +853,14 @@ export function SettingsDialog({
               {/* 2. Editor & Appearance */}
               {activeSection === "editor" && (
                 <div className="space-y-1">
+                  <ThemeSettingsSection
+                    locale={locale}
+                    editorPrefs={editorPrefs}
+                    onEditorPrefsChange={onEditorPrefsChange}
+                    aiSettings={aiSettings}
+                    discoveredAgents={discoveredAgents}
+                  />
+
                   <SettingRow
                     label={isEn ? "Editor Font" : "编辑器字体"}
                     hint={

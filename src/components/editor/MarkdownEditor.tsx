@@ -110,31 +110,31 @@ const markdownLanguageExtension = yamlFrontmatter({
 });
 
 const lightHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading1, fontSize: "1.35em", fontWeight: "700", color: "#18181b" },
-  { tag: tags.heading2, fontSize: "1.2em", fontWeight: "700", color: "#18181b" },
-  { tag: tags.heading3, fontSize: "1.08em", fontWeight: "600", color: "#27272a" },
-  { tag: [tags.heading4, tags.heading5, tags.heading6], fontWeight: "600", color: "#3f3f46" },
-  { tag: tags.strong, fontWeight: "700", color: "#18181b" },
-  { tag: tags.emphasis, fontStyle: "italic", color: "#27272a" },
-  { tag: tags.strikethrough, textDecoration: "line-through", color: "#71717a" },
-  { tag: tags.link, color: "#2563eb", textDecoration: "underline" },
-  { tag: tags.url, color: "#3b82f6" },
-  { tag: tags.quote, color: "#52525b", fontStyle: "italic" },
-  { tag: tags.monospace, color: "#b91c1c", backgroundColor: "#f4f4f5", borderRadius: "3px" },
-  { tag: tags.propertyName, color: "#0369a1" },
-  { tag: tags.string, color: "#15803d" },
-  { tag: tags.number, color: "#b45309" },
-  { tag: tags.keyword, color: "#7c3aed" },
-  { tag: tags.comment, color: "#a1a1aa" },
-  { tag: tags.meta, color: "#71717a" },
-  { tag: tags.processingInstruction, color: "#a1a1aa" },
+  { tag: tags.heading1, fontSize: "1.35em", fontWeight: "700", color: "var(--he-text-primary, #18181b)" },
+  { tag: tags.heading2, fontSize: "1.2em", fontWeight: "700", color: "var(--he-text-primary, #18181b)" },
+  { tag: tags.heading3, fontSize: "1.08em", fontWeight: "600", color: "var(--he-text-primary, #27272a)" },
+  { tag: [tags.heading4, tags.heading5, tags.heading6], fontWeight: "600", color: "var(--he-text-secondary, #3f3f46)" },
+  { tag: tags.strong, fontWeight: "700", color: "var(--he-text-primary, #18181b)" },
+  { tag: tags.emphasis, fontStyle: "italic", color: "var(--he-text-primary, #27272a)" },
+  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--he-text-muted, #71717a)" },
+  { tag: tags.link, color: "var(--he-link, #2563eb)", textDecoration: "underline" },
+  { tag: tags.url, color: "var(--he-link, #3b82f6)" },
+  { tag: tags.quote, color: "var(--he-text-secondary, #52525b)", fontStyle: "italic" },
+  { tag: tags.monospace, color: "var(--he-inline-code-text, #b91c1c)", backgroundColor: "var(--he-code-bg, #f4f4f5)", borderRadius: "3px" },
+  { tag: tags.propertyName, color: "var(--he-syntax-property, #0369a1)" },
+  { tag: tags.string, color: "var(--he-syntax-string, #15803d)" },
+  { tag: tags.number, color: "var(--he-syntax-number, #b45309)" },
+  { tag: tags.keyword, color: "var(--he-syntax-keyword, #7c3aed)" },
+  { tag: tags.comment, color: "var(--he-text-muted, #a1a1aa)" },
+  { tag: tags.meta, color: "var(--he-text-muted, #71717a)" },
+  { tag: tags.processingInstruction, color: "var(--he-text-muted, #a1a1aa)" },
 ]);
 
 const minimalistLightTheme = EditorView.theme({
   "&": {
     height: "100%",
-    backgroundColor: "#F8F8F9",
-    color: "#18181b",
+    backgroundColor: "var(--he-bg-editor, #F8F8F9)",
+    color: "var(--he-text-primary, #18181b)",
   },
   ".cm-scroller": {
     overflow: "auto",
@@ -142,11 +142,11 @@ const minimalistLightTheme = EditorView.theme({
   },
   ".cm-content": {
     padding: "0 36px",
-    caretColor: "#18181b",
+    caretColor: "var(--he-text-primary, #18181b)",
   },
   ".cm-gutters": {
-    backgroundColor: "#F8F8F9",
-    color: "#c4c4cc",
+    backgroundColor: "var(--he-bg-editor, #F8F8F9)",
+    color: "var(--he-text-muted, #c4c4cc)",
     border: "none",
     paddingLeft: "10px",
     paddingRight: "6px",
@@ -154,22 +154,22 @@ const minimalistLightTheme = EditorView.theme({
   },
   ".cm-activeLineGutter": {
     backgroundColor: "transparent",
-    color: "#71717a",
+    color: "var(--he-text-secondary, #71717a)",
   },
   ".cm-activeLine": {
-    backgroundColor: "rgba(15, 23, 42, 0.028)",
+    backgroundColor: "var(--he-cm-active-line, rgba(15, 23, 42, 0.028))",
   },
   ".cm-selectionBackground, ::selection": {
-    backgroundColor: "#e4e4e7 !important",
+    backgroundColor: "var(--he-border-subtle, #e4e4e7) !important",
   },
   "&.cm-focused .cm-selectionBackground": {
-    backgroundColor: "#dbeafe !important",
+    backgroundColor: "var(--he-selection, #dbeafe) !important",
   },
   "&.cm-focused": {
     outline: "none",
   },
   ".cm-cursor": {
-    borderLeftColor: "#18181b",
+    borderLeftColor: "var(--he-text-primary, #18181b)",
     borderLeftWidth: "1.5px",
   },
 });
@@ -716,6 +716,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     return (
       <div
         className="h-full w-full overflow-hidden bg-[#F8F8F9]"
+        style={{ backgroundColor: "var(--he-bg-editor, #F8F8F9)" }}
         data-font-family={fontFamily}
         data-font-size={clampEditorFontSize(fontSize)}
         data-effective-font-size={

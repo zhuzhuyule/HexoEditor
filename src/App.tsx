@@ -108,6 +108,8 @@ import { buildStandaloneHtmlDocument } from "@/lib/export/htmlExport";
 import { triggerDocumentPrint } from "@/lib/export/printPdf";
 import { parseMarkdownDocument, updateFrontMatterInMarkdown } from "@/lib/frontmatter";
 import { formatMessage, getMessages } from "@/lib/i18n";
+import { applyAppTheme, resolveAppTheme } from "@/lib/theme/applyTheme";
+import { BUILTIN_APP_THEMES } from "@/lib/theme/presets";
 import { buildHexoPostUrl } from "@/lib/markdown/permalink";
 import {
   extractLocalImageSrcs,
@@ -284,6 +286,14 @@ export function App() {
     document.documentElement.dataset.uiFontSize =
       editorPrefs.uiFontSize ?? "md";
   }, [editorPrefs.uiFontSize]);
+
+  useEffect(() => {
+    const activeTheme = resolveAppTheme(
+      editorPrefs.appThemeId,
+      editorPrefs.customThemes
+    );
+    applyAppTheme(activeTheme);
+  }, [editorPrefs.appThemeId, editorPrefs.customThemes]);
 
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
   const previewRef = useRef<MarkdownPreviewHandle | null>(null);
@@ -1837,6 +1847,30 @@ export function App() {
         icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
         onSelect: () => setEditorPrefs({ uiFontSize: "lg" }),
       },
+      ...[...BUILTIN_APP_THEMES, ...(editorPrefs.customThemes ?? [])].map(
+        (theme) => ({
+          id: `theme:${theme.id}`,
+          label:
+            locale === "en-US"
+              ? `Theme: ${theme.nameEn}`
+              : `主题：${theme.name}`,
+          group: msg.command.groupView,
+          keywords: [
+            "theme",
+            "skin",
+            "palette",
+            theme.id,
+            theme.name,
+            theme.nameEn,
+          ],
+          icon: <Palette className="h-3.5 w-3.5" />,
+          onSelect: () =>
+            setEditorPrefs({
+              appThemeId: theme.id,
+              codeTheme: theme.recommendedCodeTheme,
+            }),
+        })
+      ),
       {
         id: "view:toggle-terminal",
         label: msg.command.toggleTerminal,
@@ -2137,7 +2171,9 @@ export function App() {
     setAutoSave,
     setEditorPrefs,
     setEnableHexoTags,
+    editorPrefs.customThemes,
     editorPrefs.titleBarMode,
+    locale,
     setPreviewSource,
     setSidebarOpen,
     setSidebarTab,
