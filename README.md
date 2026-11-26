@@ -51,6 +51,7 @@
 - **克制可控的界面布局**：
   - 固定像素宽可拖拽侧边栏（全部 / 文章 / 草稿过滤、分类标签筛选、全文搜索、大纲导航）
   - **小 / 中 / 大**三档全局 UI 字号，以及编辑器字体、字号、行高、缩放与代码高亮主题自定义
+  - **皮肤切换与 AI 配色**：内置 8 套经典主题（极简纸白、暖纸阅读、Catppuccin Latte/Mocha、Nord、Solarized、GitHub Dark、Tokyo Night），支持自然语言 AI 一键生成配色（含 WCAG 对比度保护）及 JSON 导入导出
   - 支持 **Overlay 无边框** 与 **系统原生标题栏** 一键切换
   - 四种视图模式：纯写作 / 分栏预览 / 纯阅读 / 专注模式（`Esc` 快速退出）
 - **外部文件变更感知**：基于 Rust `notify` 监听磁盘变化（内置自写抑制），支持提示重载、自动同步或忽略。
@@ -72,6 +73,7 @@
   - **划词行内 Diff**：选中文本触发润色、精简、翻译或主题排版，红绿 Diff 预览确认后一键替换（支持 `⌘Z` 撤销）
   - **终端报错 AI 诊断**：CLI 执行失败或产生 `stderr` 时提供「AI 诊断」入口，结合站点配置定位根因
   - **站点级自定义模板**：在站点 `.hexoeditor/prompts/*.md` 中沉淀可随 Git 共享的自定义写作 Prompt 模板
+- **内置 MCP Server（`stdio`）**：通过 `hexo-editor --mcp --site <dir>` 将文章读写检索、草稿切换、未引用图片扫描及受 `--allow-publish` / `--allow-delete` 护栏保护的构建发布能力暴露给 Claude Desktop、Cursor、Antigravity 与 OpenCode，支持设置页一键复制配置 JSON。
 
 ---
 

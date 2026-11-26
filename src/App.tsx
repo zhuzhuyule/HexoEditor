@@ -2723,6 +2723,7 @@ export function App() {
         onAiSettingsChange={setAiSettings}
         discoveredAgents={discoveredAgents ?? []}
         onRefreshAgents={discoverAgents}
+        activeSiteRoot={activeSiteRoot}
       />
 
       {/* Image Bed Batch Upload & Unused Local Asset Cleanup Dialog */}

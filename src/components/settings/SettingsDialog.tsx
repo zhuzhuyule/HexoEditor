@@ -25,6 +25,7 @@ import {
 import * as React from "react";
 import { useEffect, useRef, useState } from "react";
 
+import { McpServerCard } from "@/components/settings/McpServerCard";
 import { ThemeSettingsSection } from "@/components/settings/ThemeSettingsSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -114,6 +115,7 @@ export interface SettingsDialogProps {
   onAiSettingsChange?: (patch: Partial<AiSettings>) => void;
   discoveredAgents?: DiscoveredAgent[];
   onRefreshAgents?: () => Promise<DiscoveredAgent[] | void>;
+  activeSiteRoot?: string | null;
 }
 
 const CODE_THEME_PRESETS: ReadonlyArray<{
@@ -310,6 +312,7 @@ export function SettingsDialog({
   onAiSettingsChange,
   discoveredAgents = [],
   onRefreshAgents,
+  activeSiteRoot = null,
 }: SettingsDialogProps) {
   const isEn = locale === "en-US";
   const [activeSection, setActiveSection] =
@@ -2409,6 +2412,12 @@ export function SettingsDialog({
                       </Button>
                     </div>
                   </div>
+
+                  {/* Built-in MCP Server (stdio) */}
+                  <McpServerCard
+                    activeSiteRoot={activeSiteRoot}
+                    locale={locale}
+                  />
                 </div>
               )}
 
