@@ -4,6 +4,7 @@ mod hexo;
 mod hexo_cli;
 mod image_bed;
 mod images;
+pub mod mcp;
 mod models;
 mod theme_css;
 mod watcher;
@@ -494,6 +495,11 @@ async fn read_local_file_as_data_uri(file_path: String) -> AppResult<String> {
 }
 
 #[tauri::command]
+fn get_mcp_server_info(site_root: Option<String>) -> mcp::McpServerInfo {
+    mcp::build_mcp_server_info(site_root.as_deref())
+}
+
+#[tauri::command]
 fn set_window_title_bar_mode(window: tauri::WebviewWindow, mode: String) -> AppResult<()> {
     #[cfg(target_os = "macos")]
     {
@@ -576,6 +582,7 @@ pub fn run() {
             delete_local_images,
             read_local_file_as_data_uri,
             set_window_title_bar_mode,
+            get_mcp_server_info,
             ai::discover_local_agents,
             ai::probe_acp_agent,
             ai::build_site_ai_context,
