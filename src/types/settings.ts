@@ -1,4 +1,5 @@
 import type { AiSettings } from "./ai";
+import type { CustomAppTheme } from "./theme";
 
 export type EditorFontFamily = "mono" | "sans" | "serif";
 
@@ -34,6 +35,8 @@ export interface EditorPreferences {
   externalChangePolicy: ExternalChangePolicy;
   titleBarMode?: TitleBarMode;
   uiFontSize?: UiFontSize;
+  appThemeId?: string;
+  customThemes?: CustomAppTheme[];
   ai?: AiSettings;
 }
 
@@ -81,6 +84,8 @@ export const DEFAULT_EDITOR_PREFS: EditorPreferences = {
   externalChangePolicy: "prompt",
   titleBarMode: "overlay",
   uiFontSize: "md",
+  appThemeId: "paper-light",
+  customThemes: [],
 };
 
 export const DEFAULT_IMAGE_BED_SETTINGS: ImageBedSettings = {

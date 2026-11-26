@@ -17,7 +17,10 @@ import type {
 } from "@/lib/tauri/hexoApi";
 import * as imageBedApi from "@/lib/tauri/imageBedApi";
 import type { ImageBedUploadBatchResult } from "@/lib/tauri/imageBedApi";
+import { sanitizeCustomThemeRecord } from "@/lib/theme/applyTheme";
+import { DEFAULT_APP_THEME_ID } from "@/lib/theme/presets";
 import { getFileName, isPathInsideDir, normalizeFsPath } from "@/lib/utils";
+import type { CustomAppTheme } from "@/types/theme";
 import type {
   EditorTab,
   ExternalChangeEvent,
@@ -176,6 +179,8 @@ interface AppState {
 
   setEditorPrefs: (patch: Partial<EditorPreferences>) => void;
   resetEditorPrefs: () => void;
+  saveCustomTheme: (theme: CustomAppTheme, apply?: boolean) => void;
+  deleteCustomTheme: (id: string) => void;
   setImageBed: (patch: Partial<ImageBedSettings>) => void;
   setAiSettings: (patch: Partial<AiSettings>) => void;
   discoverAgents: () => Promise<DiscoveredAgent[]>;
@@ -283,11 +288,31 @@ function extractPortFromUrl(url: string | null): number | null {
   }
 }
 
+function sanitizeCustomThemes(raw: unknown): CustomAppTheme[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomAppTheme[] = [];
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    const clean = sanitizeCustomThemeRecord(item);
+    if (!clean || seenIds.has(clean.id)) continue;
+    seenIds.add(clean.id);
+    out.push(clean);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 function sanitizeEditorPrefs(
   raw: Partial<EditorPreferences> | null | undefined,
   base: EditorPreferences = DEFAULT_EDITOR_PREFS
 ): EditorPreferences {
   const merged = { ...base, ...(raw ?? {}) };
+  const customThemes = sanitizeCustomThemes(merged.customThemes);
+  const appThemeId =
+    typeof merged.appThemeId === "string" && merged.appThemeId.trim()
+      ? merged.appThemeId.trim()
+      : DEFAULT_APP_THEME_ID;
+
   return {
     fontFamily:
       merged.fontFamily === "sans" || merged.fontFamily === "serif"
@@ -313,6 +338,8 @@ function sanitizeEditorPrefs(
       merged.uiFontSize === "sm" || merged.uiFontSize === "lg"
         ? merged.uiFontSize
         : "md",
+    appThemeId,
+    customThemes,
   };
 }
 
@@ -699,10 +726,35 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   resetEditorPrefs: () => {
     const msg = getMessages(get().locale);
-    const next = { ...DEFAULT_EDITOR_PREFS };
+    const next = sanitizeEditorPrefs({
+      ...DEFAULT_EDITOR_PREFS,
+      customThemes: get().editorPrefs.customThemes ?? [],
+    });
     set({ editorPrefs: next });
     void api.saveSetting("editorPrefs", next);
     get().pushToast(msg.toast.prefsReset, "info");
+  },
+
+  saveCustomTheme: (theme, apply = true) => {
+    const existing = get().editorPrefs.customThemes ?? [];
+    const filtered = existing.filter((t) => t.id !== theme.id);
+    const nextCustomThemes = [theme, ...filtered].slice(0, 50);
+    get().setEditorPrefs({
+      customThemes: nextCustomThemes,
+      ...(apply ? { appThemeId: theme.id } : {}),
+    });
+  },
+
+  deleteCustomTheme: (id) => {
+    const prefs = get().editorPrefs;
+    const existing = prefs.customThemes ?? [];
+    const nextCustomThemes = existing.filter((t) => t.id !== id);
+    const nextThemeId =
+      prefs.appThemeId === id ? DEFAULT_APP_THEME_ID : prefs.appThemeId;
+    get().setEditorPrefs({
+      customThemes: nextCustomThemes,
+      appThemeId: nextThemeId,
+    });
   },
 
   setImageBed: (patch) => {
