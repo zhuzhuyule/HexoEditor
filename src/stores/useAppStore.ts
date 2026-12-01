@@ -391,6 +391,22 @@ function sanitizeCustomAcpProfiles(raw: unknown): NonNullable<AiSettings["custom
   return out;
 }
 
+function sanitizeProviderModels(
+  raw: Record<string, string> | null | undefined
+): Record<string, string> {
+  if (!raw || typeof raw !== "object") return {};
+  const cleaned: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim();
+    if (!key || typeof v !== "string") continue;
+    const val = v.trim();
+    if (val) {
+      cleaned[key] = val;
+    }
+  }
+  return cleaned;
+}
+
 function sanitizeAiSettings(
   raw: Partial<AiSettings> | null | undefined,
   base: AiSettings = DEFAULT_AI_SETTINGS
@@ -400,6 +416,10 @@ function sanitizeAiSettings(
   const apiPreset: AiApiPreset = validPresets.includes(merged.apiPreset)
     ? merged.apiPreset
     : "openai_compatible";
+  const nextProviderModels =
+    raw && "providerModels" in raw
+      ? sanitizeProviderModels(raw.providerModels)
+      : sanitizeProviderModels(base.providerModels);
   return {
     selectedProviderKey:
       typeof merged.selectedProviderKey === "string" &&
@@ -415,6 +435,7 @@ function sanitizeAiSettings(
     model:
       typeof merged.model === "string" ? merged.model : DEFAULT_AI_SETTINGS.model,
     customAcpProfiles: sanitizeCustomAcpProfiles(merged.customAcpProfiles),
+    providerModels: nextProviderModels,
   };
 }
 

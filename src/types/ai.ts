@@ -161,6 +161,68 @@ export interface AiConnectionResult {
   latencyMs: number;
 }
 
+export type ModelCostTier = "free" | "fast_included" | "standard" | "advanced";
+
+export interface AcpModelDescriptor {
+  id: string;
+  name?: string | null;
+  provider?: string | null;
+  isCliDefault?: boolean;
+  isRecommended?: boolean;
+  explicitTier?: ModelCostTier | null;
+  tags?: string[];
+}
+
+export interface RankedAcpModel {
+  id: string;
+  name?: string | null;
+  provider?: string | null;
+  isCliDefault: boolean;
+  isRecommended: boolean;
+  displayName: string;
+  tier: ModelCostTier;
+  badges: string[];
+  isZeroCost: boolean;
+  isLocal: boolean;
+  originalIndex: number;
+}
+
+export interface ModelSelectionResolution {
+  effectiveModelId: string | null;
+  source:
+    | "user_selected"
+    | "recommended_free"
+    | "cli_default"
+    | "follow_cli_default";
+  tier: ModelCostTier | null;
+  isUnlistedUserSelection: boolean;
+  rankedModels: RankedAcpModel[];
+}
+
+export interface AiModelListResult {
+  ok: boolean;
+  cancelled: boolean;
+  provider: string;
+  source: string;
+  defaultModelId?: string | null;
+  models: RankedAcpModel[];
+  supportsManualInput: boolean;
+  message: string;
+  latencyMs: number;
+}
+
+export interface AiModelCatalogEntry {
+  loading: boolean;
+  activeQueryId: string | null;
+  models: RankedAcpModel[];
+  defaultModelId: string | null;
+  source: string | null;
+  supportsManualInput: boolean;
+  message: string | null;
+  error: string | null;
+  fetchedAt: number | null;
+}
+
 export interface AiSettings {
   /** `"api"`, `"agent:<id>"`, or `"profile:<profileId>"` */
   selectedProviderKey: string;
@@ -169,6 +231,8 @@ export interface AiSettings {
   apiKey: string;
   model: string;
   customAcpProfiles?: CustomAcpProfile[];
+  /** Explicit persisted model ID per ACP/CLI provider key (`agent:*` / `profile:*`). Empty/missing = Follow CLI Default. */
+  providerModels?: Record<string, string>;
 }
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {
@@ -178,6 +242,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   apiKey: "",
   model: "gpt-4o-mini",
   customAcpProfiles: [],
+  providerModels: {},
 };
 
 export type AiPromptAction =

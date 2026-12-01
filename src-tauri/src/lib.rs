@@ -589,6 +589,8 @@ pub fn run() {
             ai::list_site_prompts,
             ai::fetch_acp_registry,
             ai::test_ai_connection,
+            ai::ai_list_models,
+            ai::ai_cancel_model_query,
             ai::ai_run_prompt,
             ai::ai_cancel_prompt,
             ai::ai_respond_permission,

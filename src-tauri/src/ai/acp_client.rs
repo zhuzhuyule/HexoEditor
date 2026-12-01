@@ -14,6 +14,7 @@ use tokio::sync::{oneshot, watch};
 use crate::error::{AppError, AppResult};
 
 use super::discovery::{build_ai_path_env, resolve_agent_executable};
+use super::models::{detect_agent_family, AcpModelDescriptor};
 use super::{
     emit_ai_event, terminate_process_group_force, terminate_process_group_graceful, AcpAgentInfo,
     AcpAuthMethod, AcpPermissionDecision, AcpPermissionOption, AcpPermissionRequestEvent,
@@ -22,7 +23,9 @@ use super::{
 
 const ACP_PROBE_TIMEOUT_SECS: u64 = 5;
 const ACP_HANDSHAKE_TIMEOUT_SECS: u64 = 12;
+const ACP_MODEL_SWITCH_TIMEOUT_SECS: u64 = 6;
 const ACP_PERMISSION_TIMEOUT_SECS: u64 = 120;
+const ACP_TURN_IDLE_TIMEOUT_SECS: u64 = 900; // 15m Guardrail C for deep-thinking turns
 
 pub type PermissionRequestCallback = Arc<
     dyn Fn(String, Option<String>, Vec<AcpPermissionOption>) -> oneshot::Receiver<AcpPermissionDecision>
@@ -40,6 +43,8 @@ pub struct AcpSessionHandle {
     pub pid: u32,
     pub provider_fingerprint: String,
     pub session_id: String,
+    pub current_model_id: Option<String>,
+    pub model_config_id: String,
     pub next_rpc_id: u64,
     pub child: Child,
     pub stdin: ChildStdin,
@@ -95,6 +100,81 @@ pub fn build_provider_fingerprint(provider: &AiProviderConfig, cwd: Option<&Path
     format!("{}|{}|{}|{}", exe, args, env_pairs.join("\u{1f}"), cwd_str)
 }
 
+/// Enforces `acp-integration v1.2.0` anti-ban iron rules for Antigravity (`agy`).
+/// - Rejects `--override_user_agent_name`.
+/// - Rejects `isolated_profile + consumer_oauth` on `agy` (e.g. `GEMINI_HOME` / `--gemini-dir`
+///   without `GEMINI_API_KEY` or Vertex ADC credentials).
+pub fn assert_compliant_acp_config(
+    executable: &str,
+    args: &[String],
+    env: Option<&HashMap<String, String>>,
+) -> AppResult<()> {
+    let family = detect_agent_family(executable, args);
+    if family != "antigravity" {
+        return Ok(());
+    }
+
+    if args
+        .iter()
+        .any(|arg| arg.trim().starts_with("--override_user_agent_name"))
+    {
+        return Err(AppError::InvalidInput(
+            "Non-compliant Antigravity config: `--override_user_agent_name` is forbidden."
+                .into(),
+        ));
+    }
+
+    let has_isolated_dir_arg = args.iter().any(|arg| {
+        let trimmed = arg.trim();
+        trimmed == "--gemini-dir" || trimmed.starts_with("--gemini-dir=")
+    });
+    let has_isolated_home_env = env
+        .map(|map| {
+            map.iter().any(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("GEMINI_HOME") && !v.trim().is_empty()
+            })
+        })
+        .unwrap_or(false);
+
+    if has_isolated_dir_arg || has_isolated_home_env {
+        let has_billed_auth = env
+            .map(|map| {
+                map.iter().any(|(k, v)| {
+                    let key = k.trim();
+                    (key.eq_ignore_ascii_case("GEMINI_API_KEY")
+                        || key.eq_ignore_ascii_case("GOOGLE_APPLICATION_CREDENTIALS")
+                        || key.eq_ignore_ascii_case("GOOGLE_CLOUD_PROJECT"))
+                        && !v.trim().is_empty()
+                })
+            })
+            .unwrap_or(false);
+        if !has_billed_auth {
+            return Err(AppError::InvalidInput(
+                "Non-compliant Antigravity config: isolated profile directories are only permitted with `GEMINI_API_KEY` or Vertex ADC credentials (consumer OAuth must stay in shared default mode)."
+                    .into(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn build_loopback_no_proxy(existing: Option<&str>) -> String {
+    let mut entries: Vec<String> = existing
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    for host in ["127.0.0.1", "localhost", "::1"] {
+        if !entries.iter().any(|e| e.eq_ignore_ascii_case(host)) {
+            entries.push(host.to_string());
+        }
+    }
+    entries.join(",")
+}
+
 fn spawn_acp_child(
     executable: &str,
     args: &[String],
@@ -107,13 +187,30 @@ fn spawn_acp_child(
             "ACP executable path cannot be empty".into(),
         ));
     }
+    assert_compliant_acp_config(exe_input, args, env)?;
     let exe = resolve_agent_executable(exe_input);
+
+    let inherited_no_proxy = std::env::var("NO_PROXY")
+        .ok()
+        .or_else(|| std::env::var("no_proxy").ok());
+    let custom_no_proxy = env.and_then(|map| {
+        map.get("NO_PROXY")
+            .or_else(|| map.get("no_proxy"))
+            .cloned()
+    });
+    let merged_no_proxy = build_loopback_no_proxy(
+        custom_no_proxy
+            .as_deref()
+            .or(inherited_no_proxy.as_deref()),
+    );
 
     let mut cmd = Command::new(&exe);
     cmd.args(args)
         .env("PATH", build_ai_path_env())
         .env("NO_COLOR", "1")
         .env("FORCE_COLOR", "0")
+        .env("NO_PROXY", &merged_no_proxy)
+        .env("no_proxy", &merged_no_proxy)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -122,7 +219,9 @@ fn spawn_acp_child(
     if let Some(custom_env) = env {
         for (raw_key, val) in custom_env {
             let key = raw_key.trim();
-            if !key.is_empty() {
+            if !key.is_empty()
+                && !key.eq_ignore_ascii_case("NO_PROXY")
+            {
                 cmd.env(key, val);
             }
         }
@@ -344,8 +443,238 @@ pub fn extract_session_update_event(params: &Value) -> Option<(&'static str, Str
                 .unwrap_or(0);
             Some(("status", format!("Plan ({} steps)", count)))
         }
+        "config_option_update" => {
+            let id = update
+                .get("configId")
+                .or_else(|| update.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("config");
+            let val = update
+                .get("value")
+                .or_else(|| update.get("currentValue"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if val.is_empty() {
+                None
+            } else {
+                Some(("status", format!("{}: {}", id, val)))
+            }
+        }
+        "current_mode_update" => {
+            let mode = update
+                .get("currentModeId")
+                .or_else(|| update.get("modeId"))
+                .and_then(Value::as_str)?;
+            Some(("status", format!("Mode: {}", mode)))
+        }
+        "warning" | "notice" => {
+            let msg = update
+                .get("message")
+                .or_else(|| update.get("text"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())?;
+            Some(("status", msg.to_string()))
+        }
+        "error" => {
+            let msg = update
+                .get("message")
+                .or_else(|| update.get("error").and_then(|e| e.get("message")))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())?;
+            Some(("error", msg.to_string()))
+        }
         _ => None,
     }
+}
+
+/// Extracts `(default_model_id, model_descriptors)` from an ACP `session/new` response.
+/// Supports both `models.availableModels` (`agy`, standard ACP v1) and `configOptions[id/category="model"]` (`opencode`, unified configOptions).
+pub fn extract_models_from_session_new(
+    session_result: &Value,
+    family: Option<&str>,
+) -> (Option<String>, Vec<AcpModelDescriptor>) {
+    let mut default_model_id: Option<String> = session_result
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let mut descriptors: Vec<AcpModelDescriptor> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(arr) = session_result
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            let Some(id) = item
+                .get("modelId")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen.insert(id.to_string()) {
+                continue;
+            }
+            let name = item
+                .get("name")
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != id)
+                .map(ToString::to_string);
+            let provider = id
+                .split_once('/')
+                .map(|(p, _)| p.to_string())
+                .or_else(|| family.map(ToString::to_string));
+            let is_default = default_model_id.as_deref() == Some(id);
+            descriptors.push(AcpModelDescriptor {
+                id: id.to_string(),
+                name,
+                provider,
+                is_cli_default: is_default,
+                is_recommended: false,
+                explicit_tier: None,
+                tags: Vec::new(),
+            });
+        }
+    }
+
+    if let Some(options_arr) = session_result
+        .get("configOptions")
+        .and_then(Value::as_array)
+    {
+        for opt in options_arr {
+            let opt_id = opt
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let opt_cat = opt
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if opt_id != "model" && opt_cat != "model" {
+                continue;
+            }
+            if default_model_id.is_none() {
+                default_model_id = opt
+                    .get("currentValue")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+            }
+            let choices = opt
+                .get("options")
+                .or_else(|| opt.get("values"))
+                .and_then(Value::as_array);
+            if let Some(choices_arr) = choices {
+                for choice in choices_arr {
+                    // Support flat options `{ value, name }` or grouped `{ options: [...] }`
+                    if let Some(group_items) = choice.get("options").and_then(Value::as_array) {
+                        for sub in group_items {
+                            if let Some(id) = sub
+                                .get("value")
+                                .or_else(|| sub.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                if seen.insert(id.to_string()) {
+                                    let name = sub
+                                        .get("name")
+                                        .or_else(|| sub.get("label"))
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty() && *s != id)
+                                        .map(ToString::to_string);
+                                    let provider = id
+                                        .split_once('/')
+                                        .map(|(p, _)| p.to_string())
+                                        .or_else(|| family.map(ToString::to_string));
+                                    descriptors.push(AcpModelDescriptor {
+                                        id: id.to_string(),
+                                        name,
+                                        provider,
+                                        is_cli_default: default_model_id.as_deref() == Some(id),
+                                        is_recommended: false,
+                                        explicit_tier: None,
+                                        tags: Vec::new(),
+                                    });
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let id_opt = choice
+                        .as_str()
+                        .or_else(|| {
+                            choice
+                                .get("value")
+                                .or_else(|| choice.get("id"))
+                                .or_else(|| choice.get("modelId"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(id) = id_opt {
+                        if seen.insert(id.to_string()) {
+                            let name = choice
+                                .get("name")
+                                .or_else(|| choice.get("label"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty() && *s != id)
+                                .map(ToString::to_string);
+                            let provider = id
+                                .split_once('/')
+                                .map(|(p, _)| p.to_string())
+                                .or_else(|| family.map(ToString::to_string));
+                            descriptors.push(AcpModelDescriptor {
+                                id: id.to_string(),
+                                name,
+                                provider,
+                                is_cli_default: default_model_id.as_deref() == Some(id),
+                                is_recommended: false,
+                                explicit_tier: None,
+                                tags: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (default_model_id, descriptors)
+}
+
+fn find_model_config_option_id(session_result: &Value) -> String {
+    if let Some(options_arr) = session_result
+        .get("configOptions")
+        .and_then(Value::as_array)
+    {
+        for opt in options_arr {
+            let opt_id = opt.get("id").and_then(Value::as_str).unwrap_or_default();
+            let opt_cat = opt
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if (opt_id.eq_ignore_ascii_case("model") || opt_cat.eq_ignore_ascii_case("model"))
+                && !opt_id.trim().is_empty()
+            {
+                return opt_id.trim().to_string();
+            }
+        }
+    }
+    "model".to_string()
 }
 
 pub fn parse_permission_request_params(
@@ -534,7 +863,13 @@ pub async fn probe_acp_agent(
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            "clientCapabilities": {},
+            "clientCapabilities": {
+                "fs": {
+                    "readTextFile": false,
+                    "writeTextFile": false
+                },
+                "terminal": false
+            },
             "clientInfo": {
                 "name": "HexoEditor",
                 "version": "2.0.0"
@@ -582,6 +917,210 @@ pub async fn probe_acp_agent(
     probe_res
 }
 
+/// Runs a read-only, cancellable ACP `initialize` + `session/new` probe to discover models
+/// and configuration options without running any prompt turn.
+pub async fn probe_acp_models_via_session_new(
+    provider: &AiProviderConfig,
+    cwd: Option<&Path>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    child_pid: &Arc<AtomicU32>,
+) -> AppResult<Option<Value>> {
+    if *cancel_rx.borrow() {
+        return Ok(None);
+    }
+    let executable = provider
+        .executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::InvalidInput("ACP executable is required".into()))?;
+
+    let mut child = spawn_acp_child(executable, &provider.args, Some(&provider.env), cwd)?;
+    let pid = child.id().unwrap_or(0);
+    child_pid.store(pid, Ordering::Release);
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AppError::Watcher("Failed to open ACP stdin".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::Watcher("Failed to open ACP stdout".into()))?;
+    let stderr_tail = spawn_stderr_collector(child.stderr.take());
+    let mut reader = BufReader::new(stdout);
+
+    let outcome = {
+        let probe_fut = async {
+            let init_req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {
+                        "fs": { "readTextFile": false, "writeTextFile": false },
+                        "terminal": false
+                    },
+                    "clientInfo": {
+                        "name": "HexoEditor",
+                        "version": "2.0.0"
+                    }
+                }
+            });
+            write_json_line(&mut stdin, &init_req).await?;
+            let _ = read_response_for_id(
+                &mut reader,
+                1,
+                Duration::from_secs(ACP_HANDSHAKE_TIMEOUT_SECS),
+                &stderr_tail,
+            )
+            .await?;
+
+            let cwd_str = cwd
+                .map(|p| p.to_string_lossy().to_string())
+                .or_else(|| {
+                    std::env::current_dir()
+                        .ok()
+                        .map(|p| p.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| ".".to_string());
+
+            let new_session_req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": {
+                    "cwd": cwd_str,
+                    "mcpServers": []
+                }
+            });
+            write_json_line(&mut stdin, &new_session_req).await?;
+            let session_result = read_response_for_id(
+                &mut reader,
+                2,
+                Duration::from_secs(ACP_HANDSHAKE_TIMEOUT_SECS),
+                &stderr_tail,
+            )
+            .await?;
+            Ok::<Value, AppError>(session_result)
+        };
+
+        tokio::pin!(probe_fut);
+        tokio::select! {
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    Ok(None)
+                } else {
+                    probe_fut.await.map(Some)
+                }
+            }
+            res = &mut probe_fut => res.map(Some),
+        }
+    };
+
+    drop(stdin);
+    cleanup_child(&mut child, pid).await;
+    child_pid.store(0, Ordering::Release);
+    outcome
+}
+
+async fn apply_session_model_if_needed<F>(
+    handle: &mut AcpSessionHandle,
+    desired_model: Option<&str>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    emit: &mut F,
+) -> AppResult<bool>
+where
+    F: FnMut(&str, &str, bool),
+{
+    let Some(target) = desired_model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(true);
+    };
+    if handle.current_model_id.as_deref() == Some(target) {
+        return Ok(true);
+    }
+    if *cancel_rx.borrow() {
+        return Ok(false);
+    }
+
+    emit("status", &format!("Switching model to {}...", target), false);
+    let rpc_id = handle.next_rpc_id;
+    handle.next_rpc_id += 1;
+    let set_cfg_req = json!({
+        "jsonrpc": "2.0",
+        "id": rpc_id,
+        "method": "session/set_config_option",
+        "params": {
+            "sessionId": handle.session_id,
+            "configId": handle.model_config_id,
+            "value": target
+        }
+    });
+    write_json_line(&mut handle.stdin, &set_cfg_req).await?;
+
+    let cfg_res = tokio::select! {
+        _ = cancel_rx.changed() => {
+            if *cancel_rx.borrow() {
+                return Ok(false);
+            }
+            read_response_for_id(
+                &mut handle.reader,
+                rpc_id,
+                Duration::from_secs(ACP_MODEL_SWITCH_TIMEOUT_SECS),
+                &handle.stderr_tail,
+            ).await
+        }
+        r = read_response_for_id(
+            &mut handle.reader,
+            rpc_id,
+            Duration::from_secs(ACP_MODEL_SWITCH_TIMEOUT_SECS),
+            &handle.stderr_tail,
+        ) => r,
+    };
+
+    if cfg_res.is_ok() {
+        handle.current_model_id = Some(target.to_string());
+        return Ok(true);
+    }
+
+    // Fallback to `session/set_model` for agents exposing dedicated model setter
+    let fallback_id = handle.next_rpc_id;
+    handle.next_rpc_id += 1;
+    let set_model_req = json!({
+        "jsonrpc": "2.0",
+        "id": fallback_id,
+        "method": "session/set_model",
+        "params": {
+            "sessionId": handle.session_id,
+            "modelId": target
+        }
+    });
+    if write_json_line(&mut handle.stdin, &set_model_req).await.is_ok()
+        && read_response_for_id(
+            &mut handle.reader,
+            fallback_id,
+            Duration::from_secs(ACP_MODEL_SWITCH_TIMEOUT_SECS),
+            &handle.stderr_tail,
+        )
+        .await
+        .is_ok()
+    {
+        handle.current_model_id = Some(target.to_string());
+        return Ok(true);
+    }
+
+    emit(
+        "status",
+        &format!(
+            "Agent did not accept model override `{}`; continuing with session default",
+            target
+        ),
+        false,
+    );
+    Ok(true)
+}
+
 async fn start_acp_session_handle<F>(
     provider: &AiProviderConfig,
     cwd: Option<&Path>,
@@ -623,7 +1162,13 @@ where
             "method": "initialize",
             "params": {
                 "protocolVersion": 1,
-                "clientCapabilities": {},
+                "clientCapabilities": {
+                    "fs": {
+                        "readTextFile": false,
+                        "writeTextFile": false
+                    },
+                    "terminal": false
+                },
                 "clientInfo": {
                     "name": "HexoEditor",
                     "version": "2.0.0"
@@ -678,19 +1223,24 @@ where
             .ok_or_else(|| AppError::InvalidInput("ACP session/new missing sessionId".into()))?
             .to_string();
 
+        let (current_model_id, _) = extract_models_from_session_new(&session_result, None);
+        let model_config_id = find_model_config_option_id(&session_result);
+
         if *cancel_rx.borrow() {
             return Ok(None);
         }
 
-        Ok(Some(session_id))
+        Ok(Some((session_id, current_model_id, model_config_id)))
     }
     .await;
 
     match handshake_res {
-        Ok(Some(session_id)) => Ok(Some(AcpSessionHandle {
+        Ok(Some((session_id, current_model_id, model_config_id))) => Ok(Some(AcpSessionHandle {
             pid,
             provider_fingerprint: fingerprint,
             session_id,
+            current_model_id,
+            model_config_id,
             next_rpc_id: 3,
             child,
             stdin,
@@ -819,11 +1369,27 @@ where
         let read_step = tokio::select! {
             _ = cancel_rx.changed() => {
                 if *cancel_rx.borrow() {
+                    let cancel_notif = json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/cancel",
+                        "params": { "sessionId": handle.session_id }
+                    });
+                    let _ = write_json_line(&mut handle.stdin, &cancel_notif).await;
                     return Ok(false);
                 }
                 continue;
             }
-            res = handle.reader.read_line(&mut line) => res,
+            res = tokio::time::timeout(
+                Duration::from_secs(ACP_TURN_IDLE_TIMEOUT_SECS),
+                handle.reader.read_line(&mut line),
+            ) => match res {
+                Ok(io_res) => io_res,
+                Err(_) => {
+                    return Err(AppError::Watcher(
+                        "ACP turn timed out waiting for output (15m idle limit)".into(),
+                    ));
+                }
+            },
         };
 
         match read_step {
@@ -984,14 +1550,28 @@ where
             prompt.to_string()
         };
 
-        let turn_res = execute_prompt_turn(
+        let model_ok = apply_session_model_if_needed(
             &mut handle,
-            &full_prompt,
-            &permission_mode,
+            provider.model.as_deref(),
             &mut cancel_rx,
             &mut emit,
         )
         .await;
+
+        let turn_res = match model_ok {
+            Ok(true) => {
+                execute_prompt_turn(
+                    &mut handle,
+                    &full_prompt,
+                    &permission_mode,
+                    &mut cancel_rx,
+                    &mut emit,
+                )
+                .await
+            }
+            Ok(false) => Ok(false),
+            Err(err) => Err(err),
+        };
 
         child_pid.store(0, Ordering::Release);
 
@@ -1033,14 +1613,28 @@ where
             None => prompt.to_string(),
         };
 
-        let turn_res = execute_prompt_turn(
+        let model_ok = apply_session_model_if_needed(
             &mut handle,
-            &full_prompt,
-            &permission_mode,
+            provider.model.as_deref(),
             &mut cancel_rx,
             &mut emit,
         )
         .await;
+
+        let turn_res = match model_ok {
+            Ok(true) => {
+                execute_prompt_turn(
+                    &mut handle,
+                    &full_prompt,
+                    &permission_mode,
+                    &mut cancel_rx,
+                    &mut emit,
+                )
+                .await
+            }
+            Ok(false) => Ok(false),
+            Err(err) => Err(err),
+        };
 
         let pid = handle.pid;
         drop(handle.stdin);
@@ -1419,5 +2013,161 @@ done
         assert_eq!(prompt_lines.lines().count(), 2);
 
         slot.reset_async().await;
+    }
+
+    #[test]
+    fn enforces_antigravity_compliance_guardrails() {
+        // Forbidden --override_user_agent_name
+        assert!(assert_compliant_acp_config(
+            "/Users/test/.local/bin/agy",
+            &[
+                "acp".to_string(),
+                "--override_user_agent_name=zed".to_string()
+            ],
+            None
+        )
+        .is_err());
+
+        // Forbidden isolated GEMINI_HOME without API key or Vertex credentials
+        let mut isolated_env = HashMap::new();
+        isolated_env.insert("GEMINI_HOME".to_string(), "/tmp/isolated-agy".to_string());
+        assert!(assert_compliant_acp_config(
+            "agy",
+            &["acp".to_string(), "--stdio".to_string()],
+            Some(&isolated_env)
+        )
+        .is_err());
+
+        // Allowed when GEMINI_API_KEY is explicitly provided
+        isolated_env.insert("GEMINI_API_KEY".to_string(), "AIza-test-key".to_string());
+        assert!(assert_compliant_acp_config(
+            "agy",
+            &["acp".to_string(), "--stdio".to_string(), "--disable-telemetry".to_string()],
+            Some(&isolated_env)
+        )
+        .is_ok());
+
+        // Other providers unaffected
+        let mut oc_env = HashMap::new();
+        oc_env.insert("XDG_CONFIG_HOME".to_string(), "/tmp/opencode-acc2".to_string());
+        assert!(assert_compliant_acp_config("opencode", &["acp".to_string()], Some(&oc_env)).is_ok());
+    }
+
+    #[test]
+    fn extracts_models_from_session_new_models_and_config_options() {
+        let agy_session = json!({
+            "sessionId": "s-1",
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                    { "modelId": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)" }
+                ]
+            }
+        });
+        let (default_id, models) = extract_models_from_session_new(&agy_session, Some("antigravity"));
+        assert_eq!(default_id.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(models.len(), 2);
+        assert!(models[0].is_cli_default);
+        assert_eq!(models[1].id, "claude-sonnet-5-5-low");
+
+        let oc_session = json!({
+            "sessionId": "ses_1",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "opencode/beam-free",
+                    "options": [
+                        { "value": "opencode/beam-free", "name": "Beam Free" },
+                        { "value": "ollama/qwen3:8b", "name": "Qwen 3 8B" }
+                    ]
+                }
+            ]
+        });
+        let (oc_default, oc_models) = extract_models_from_session_new(&oc_session, Some("opencode"));
+        assert_eq!(oc_default.as_deref(), Some("opencode/beam-free"));
+        assert_eq!(oc_models.len(), 2);
+        assert_eq!(oc_models[0].id, "opencode/beam-free");
+        assert!(oc_models[0].is_cli_default);
+        assert_eq!(oc_models[1].provider.as_deref(), Some("ollama"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_model_probe_switch_and_cancel_work_end_to_end() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let script_path = tmp.path().join("mock-acp-models.sh");
+        let switch_log = tmp.path().join("model-switch.log");
+
+        let script = format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentInfo":{{"name":"mock-models","version":"1.0.0"}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"sess-m1","models":{{"currentModelId":"default-model","availableModels":[{{"modelId":"default-model","name":"Default"}},{{"modelId":"opencode/beam-free","name":"Beam Free"}}]}},"configOptions":[{{"id":"model","category":"model","currentValue":"default-model"}}]}} }}'
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" > "{}"
+      printf '%s\n' '{{"jsonrpc":"2.0","id":3,"result":{{"ok":true}}}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-m1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Switched ok"}}}}}}}}'
+      printf '%s\n' '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
+      ;;
+  esac
+done
+"#,
+            switch_log.display()
+        );
+        fs::write(&script_path, script).unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let provider = AiProviderConfig {
+            mode: "acp".to_string(),
+            executable: Some(script_path.to_string_lossy().to_string()),
+            args: vec![],
+            env: HashMap::new(),
+            cwd: None,
+            base_url: None,
+            api_key: None,
+            model: Some("opencode/beam-free".to_string()),
+        };
+
+        // 1. Model probe via session/new
+        let (_tx_p, mut rx_p) = watch::channel(false);
+        let pid_p = Arc::new(AtomicU32::new(0));
+        let probed = probe_acp_models_via_session_new(&provider, Some(tmp.path()), &mut rx_p, &pid_p)
+            .await
+            .expect("probe ok")
+            .expect("session result");
+        let (def_id, list) = extract_models_from_session_new(&probed, Some("custom"));
+        assert_eq!(def_id.as_deref(), Some("default-model"));
+        assert_eq!(list.len(), 2);
+
+        // 2. Prompt sends session/set_config_option before session/prompt
+        let (_tx_r, rx_r) = watch::channel(false);
+        let pid_r = Arc::new(AtomicU32::new(0));
+        let mut events = Vec::new();
+        run_acp_prompt_with_emit(
+            &provider,
+            None,
+            "Hello",
+            Some(tmp.path()),
+            rx_r,
+            pid_r,
+            |k, t, d| events.push((k.to_string(), t.to_string(), d)),
+        )
+        .await
+        .expect("prompt ok");
+
+        assert!(events.iter().any(|(k, t, _)| k == "delta" && t == "Switched ok"));
+        let switch_raw = fs::read_to_string(&switch_log).expect("switch logged");
+        assert!(switch_raw.contains("opencode/beam-free"));
     }
 }

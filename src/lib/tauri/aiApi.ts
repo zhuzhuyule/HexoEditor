@@ -7,6 +7,7 @@ import type {
   AcpRegistryEntry,
   AcpRegistryResult,
   AiConnectionResult,
+  AiModelListResult,
   AiProviderConfig,
   AiRunRequest,
   AiStreamEvent,
@@ -25,12 +26,12 @@ export const BUILTIN_ACP_REGISTRY_AGENTS: AcpRegistryEntry[] = [
     id: "antigravity",
     name: "Antigravity",
     version: null,
-    description: "Google Antigravity local ACP coding & writing agent.",
+    description: "Google Antigravity local ACP coding & writing agent (requires agy >= 1.5.1).",
     executable: "agy",
-    args: ["acp"],
+    args: ["acp", "--stdio", "--disable-telemetry"],
     protocol: "acp",
     homepage: "https://antigravity.google",
-    installHint: "agy acp",
+    installHint: "agy acp --stdio --disable-telemetry",
   },
   {
     id: "opencode",
@@ -47,12 +48,56 @@ export const BUILTIN_ACP_REGISTRY_AGENTS: AcpRegistryEntry[] = [
     id: "gemini",
     name: "Gemini CLI",
     version: null,
-    description: "Google Gemini CLI with experimental ACP stdio mode.",
+    description: "Google Gemini CLI with native ACP stdio mode.",
     executable: "gemini",
-    args: ["--experimental-acp"],
+    args: ["--acp"],
     protocol: "acp",
     homepage: "https://github.com/google-gemini/gemini-cli",
     installHint: "npm i -g @google/gemini-cli",
+  },
+  {
+    id: "hermes",
+    name: "Hermes Agent",
+    version: null,
+    description: "Hermes local developer agent with native ACP v1 server.",
+    executable: "hermes",
+    args: ["acp"],
+    protocol: "acp",
+    homepage: null,
+    installHint: "hermes acp",
+  },
+  {
+    id: "qwen",
+    name: "Qwen Code",
+    version: null,
+    description: "Qwen Code CLI with native ACP stdio mode.",
+    executable: "qwen",
+    args: ["--acp"],
+    protocol: "acp",
+    homepage: "https://github.com/QwenLM/qwen-code",
+    installHint: "npm i -g @qwen-code/qwen-code",
+  },
+  {
+    id: "cline",
+    name: "Cline",
+    version: null,
+    description: "Cline autonomous coding agent with native ACP stdio mode.",
+    executable: "cline",
+    args: ["--acp"],
+    protocol: "acp",
+    homepage: "https://cline.bot",
+    installHint: "cline --acp",
+  },
+  {
+    id: "codebuddy",
+    name: "CodeBuddy Code",
+    version: null,
+    description: "CodeBuddy Code CLI with native ACP stdio mode.",
+    executable: "codebuddy",
+    args: ["--acp"],
+    protocol: "acp",
+    homepage: null,
+    installHint: "codebuddy --acp",
   },
   {
     id: "goose",
@@ -69,23 +114,25 @@ export const BUILTIN_ACP_REGISTRY_AGENTS: AcpRegistryEntry[] = [
     id: "claude-code-acp",
     name: "Claude Code (ACP)",
     version: null,
-    description: "ACP adapter for Anthropic Claude Code via Zed Industries bridge.",
+    description:
+      "Official ACP adapter for Anthropic Claude Code (@agentclientprotocol/claude-agent-acp).",
     executable: "npx",
-    args: ["-y", "@zed-industries/claude-code-acp"],
+    args: ["-y", "@agentclientprotocol/claude-agent-acp"],
     protocol: "acp",
-    homepage: "https://github.com/zed-industries/claude-code-acp",
-    installHint: "npx -y @zed-industries/claude-code-acp",
+    homepage: "https://github.com/agentclientprotocol/claude-agent-acp",
+    installHint: "npx -y @agentclientprotocol/claude-agent-acp",
   },
   {
     id: "codex-acp",
     name: "Codex (ACP)",
     version: null,
-    description: "ACP adapter for OpenAI Codex CLI via Zed Industries bridge.",
+    description:
+      "Official ACP adapter for OpenAI Codex CLI (@agentclientprotocol/codex-acp).",
     executable: "npx",
-    args: ["-y", "@zed-industries/codex-acp"],
+    args: ["-y", "@agentclientprotocol/codex-acp"],
     protocol: "acp",
-    homepage: "https://github.com/zed-industries/codex-acp",
-    installHint: "npx -y @zed-industries/codex-acp",
+    homepage: "https://github.com/agentclientprotocol/codex-acp",
+    installHint: "npx -y @agentclientprotocol/codex-acp",
   },
 ];
 
@@ -188,6 +235,42 @@ export async function testAiConnection(
     };
   }
   return invoke<AiConnectionResult>("test_ai_connection", { config });
+}
+
+export async function aiListModels(
+  provider: AiProviderConfig,
+  cwd?: string | null,
+  queryId?: string | null
+): Promise<AiModelListResult> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      cancelled: false,
+      provider: provider.mode,
+      source: "browser",
+      defaultModelId: null,
+      models: [],
+      supportsManualInput: true,
+      message: "Tauri desktop runtime is required to query available models.",
+      latencyMs: 0,
+    };
+  }
+  return invoke<AiModelListResult>("ai_list_models", {
+    provider,
+    cwd: cwd ?? null,
+    queryId: queryId ?? null,
+  });
+}
+
+export async function aiCancelModelQuery(
+  queryId?: string | null
+): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  return invoke<boolean>("ai_cancel_model_query", {
+    queryId: queryId ?? null,
+  });
 }
 
 export async function aiRunPrompt(request: AiRunRequest): Promise<string> {

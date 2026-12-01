@@ -25,6 +25,7 @@ import {
 import * as React from "react";
 import { useEffect, useRef, useState } from "react";
 
+import { ModelSelectorBar } from "@/components/ai/ModelSelectorBar";
 import { McpServerCard } from "@/components/settings/McpServerCard";
 import { ThemeSettingsSection } from "@/components/settings/ThemeSettingsSection";
 import { Button } from "@/components/ui/button";
@@ -613,6 +614,23 @@ export function SettingsDialog({
       setAcpFormOpen(false);
       setEditingProfileId(null);
     }
+  };
+
+  const handleSelectProviderModel = (providerKey: string, modelId: string) => {
+    const trimmed = modelId.trim();
+    if (providerKey === "api") {
+      onAiSettingsChange?.({ model: trimmed });
+      return;
+    }
+    const nextMap: Record<string, string> = {
+      ...(aiSettings.providerModels ?? {}),
+    };
+    if (trimmed) {
+      nextMap[providerKey] = trimmed;
+    } else {
+      delete nextMap[providerKey];
+    }
+    onAiSettingsChange?.({ providerModels: nextMap });
   };
 
   const handleSelectAiPreset = (preset: AiApiPreset) => {
@@ -1784,6 +1802,41 @@ export function SettingsDialog({
                                 </div>
                               </div>
 
+                              <div className="mt-2 border-t border-zinc-100 pt-2">
+                                <ModelSelectorBar
+                                  locale={locale}
+                                  providerKey={`agent:${agent.id}`}
+                                  providerConfig={{
+                                    mode:
+                                      agent.protocol === "cli" ? "cli" : "acp",
+                                    executable: agent.executable,
+                                    args: agent.args,
+                                    env: {},
+                                    cwd: activeSiteRoot ?? null,
+                                    baseUrl: null,
+                                    apiKey: null,
+                                    model:
+                                      aiSettings.providerModels?.[
+                                        `agent:${agent.id}`
+                                      ] ?? null,
+                                  }}
+                                  selectedModel={
+                                    aiSettings.providerModels?.[
+                                      `agent:${agent.id}`
+                                    ] ?? ""
+                                  }
+                                  onSelectModel={(modelId) =>
+                                    handleSelectProviderModel(
+                                      `agent:${agent.id}`,
+                                      modelId
+                                    )
+                                  }
+                                  cwd={activeSiteRoot ?? null}
+                                  compact
+                                  testIdPrefix={`settings-agent-model-${agent.id}`}
+                                />
+                              </div>
+
                               {probe && (
                                 <div
                                   data-testid={`acp-probe-result-${agent.id}`}
@@ -1899,18 +1952,23 @@ export function SettingsDialog({
                                 onClick={() =>
                                   openNewCustomAcpForm({
                                     name: isEn
-                                      ? "Antigravity (Account 2)"
-                                      : "Antigravity 多账号",
-                                    accountLabel: isEn ? "Work" : "工作号",
+                                      ? "Antigravity (API Key)"
+                                      : "Antigravity (API Key 隔离)",
+                                    accountLabel: "API Key",
                                     protocol: "acp",
                                     executable: "agy",
-                                    args: ["acp"],
-                                    envText: "",
+                                    args: [
+                                      "acp",
+                                      "--stdio",
+                                      "--disable-telemetry",
+                                    ],
+                                    envText:
+                                      "GEMINI_API_KEY=\nAGY_CLI_DISABLE_AUTO_UPDATE=1",
                                     baseAgentId: "antigravity",
                                   })
                                 }
                               >
-                                Antigravity 多账号
+                                Antigravity API Key
                               </Button>
                               <Button
                                 type="button"
@@ -1922,7 +1980,7 @@ export function SettingsDialog({
                                     accountLabel: "",
                                     protocol: "acp",
                                     executable: "gemini",
-                                    args: ["--experimental-acp"],
+                                    args: ["--acp"],
                                     envText: "GEMINI_API_KEY=",
                                     baseAgentId: "gemini",
                                   })
@@ -2204,6 +2262,37 @@ export function SettingsDialog({
                                 </div>
                               </div>
 
+                              <div className="mt-2 border-t border-zinc-100 pt-2">
+                                <ModelSelectorBar
+                                  locale={locale}
+                                  providerKey={profileKey}
+                                  providerConfig={{
+                                    mode: profile.protocol,
+                                    executable: profile.executable,
+                                    args: profile.args,
+                                    env: profile.env,
+                                    cwd: profile.cwd || activeSiteRoot || null,
+                                    baseUrl: null,
+                                    apiKey: null,
+                                    model:
+                                      aiSettings.providerModels?.[profileKey] ??
+                                      null,
+                                  }}
+                                  selectedModel={
+                                    aiSettings.providerModels?.[profileKey] ?? ""
+                                  }
+                                  onSelectModel={(modelId) =>
+                                    handleSelectProviderModel(
+                                      profileKey,
+                                      modelId
+                                    )
+                                  }
+                                  cwd={profile.cwd || activeSiteRoot || null}
+                                  compact
+                                  testIdPrefix={`settings-profile-model-${profile.id}`}
+                                />
+                              </div>
+
                               {probe && (
                                 <div
                                   className={cn(
@@ -2349,21 +2438,45 @@ export function SettingsDialog({
                       </FormField>
 
                       <FormField id="settings-ai-model" label="Model">
-                        <Input
-                          id="settings-ai-model"
-                          value={aiSettings.model}
-                          onChange={(e) =>
-                            onAiSettingsChange?.({ model: e.target.value })
-                          }
-                          placeholder={
-                            aiSettings.apiPreset === "anthropic"
-                              ? "claude-3-5-sonnet-latest"
-                              : aiSettings.apiPreset === "ollama"
-                                ? "llama3.1"
-                                : "gpt-4o-mini"
-                          }
-                          className="font-mono"
-                        />
+                        <div className="space-y-2">
+                          <Input
+                            id="settings-ai-model"
+                            value={aiSettings.model}
+                            onChange={(e) =>
+                              onAiSettingsChange?.({ model: e.target.value })
+                            }
+                            placeholder={
+                              aiSettings.apiPreset === "anthropic"
+                                ? "claude-3-5-sonnet-latest"
+                                : aiSettings.apiPreset === "ollama"
+                                  ? "llama3.1"
+                                  : "gpt-4o-mini"
+                            }
+                            className="font-mono"
+                          />
+                          <ModelSelectorBar
+                            locale={locale}
+                            providerKey="api"
+                            providerConfig={{
+                              mode: aiSettings.apiPreset,
+                              executable: null,
+                              args: [],
+                              env: {},
+                              cwd: null,
+                              baseUrl: aiSettings.baseUrl.trim() || null,
+                              apiKey: aiSettings.apiKey.trim() || null,
+                              model: aiSettings.model.trim() || null,
+                            }}
+                            selectedModel={aiSettings.model}
+                            onSelectModel={(modelId) => {
+                              if (modelId.trim()) {
+                                handleSelectProviderModel("api", modelId);
+                              }
+                            }}
+                            compact
+                            testIdPrefix="settings-api-model"
+                          />
+                        </div>
                       </FormField>
                     </div>
 

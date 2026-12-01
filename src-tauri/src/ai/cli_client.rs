@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use crate::error::{AppError, AppResult};
 
 use super::discovery::{build_ai_path_env, resolve_agent_executable};
+use super::models::detect_agent_family;
 use super::{
     emit_ai_event, terminate_process_group_force, terminate_process_group_graceful,
     AiProviderConfig,
@@ -122,8 +123,36 @@ pub async fn run_cli_prompt(
         None => prompt.to_string(),
     };
 
+    let mut cli_args = provider.args.clone();
+    if let Some(model_id) = provider
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let has_model_flag = cli_args.iter().any(|arg| {
+            arg == "--model"
+                || arg.starts_with("--model=")
+                || arg == "-m"
+                || arg.starts_with("-m=")
+        });
+        if !has_model_flag {
+            let family = detect_agent_family(&executable, &cli_args);
+            match family {
+                "codex" => {
+                    cli_args.push("-m".to_string());
+                    cli_args.push(model_id.to_string());
+                }
+                _ => {
+                    cli_args.push("--model".to_string());
+                    cli_args.push(model_id.to_string());
+                }
+            }
+        }
+    }
+
     let mut cmd = Command::new(&executable);
-    cmd.args(&provider.args)
+    cmd.args(&cli_args)
         .env("PATH", build_ai_path_env())
         .env("NO_COLOR", "1")
         .env("FORCE_COLOR", "0")

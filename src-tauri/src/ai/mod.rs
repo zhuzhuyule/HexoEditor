@@ -3,6 +3,7 @@ pub mod api_client;
 pub mod cli_client;
 pub mod context;
 pub mod discovery;
+pub mod models;
 pub mod prompts_store;
 pub mod registry;
 
@@ -208,6 +209,7 @@ pub struct AiRuntimeState {
     next_id: AtomicU64,
     next_perm_id: Arc<AtomicU64>,
     tasks: Arc<Mutex<HashMap<String, ActiveAiTask>>>,
+    model_queries: Arc<Mutex<HashMap<String, ActiveAiTask>>>,
     pending_permissions: Arc<Mutex<HashMap<String, PendingPermissionEntry>>>,
     acp_sessions: Arc<Mutex<HashMap<String, Arc<acp_client::AcpSessionSlot>>>>,
     api_histories: Arc<Mutex<HashMap<String, Vec<ApiHistoryTurn>>>>,
@@ -219,6 +221,7 @@ impl Default for AiRuntimeState {
             next_id: AtomicU64::new(1),
             next_perm_id: Arc::new(AtomicU64::new(1)),
             tasks: Arc::new(Mutex::new(HashMap::new())),
+            model_queries: Arc::new(Mutex::new(HashMap::new())),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             acp_sessions: Arc::new(Mutex::new(HashMap::new())),
             api_histories: Arc::new(Mutex::new(HashMap::new())),
@@ -270,6 +273,73 @@ impl AiRuntimeState {
         }
 
         Ok((id, cancel_rx, child_pid))
+    }
+
+    fn register_model_query(
+        &self,
+        requested_id: Option<&str>,
+    ) -> AppResult<(String, watch::Receiver<bool>, Arc<AtomicU32>)> {
+        let id = match requested_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => explicit.to_string(),
+            None => {
+                let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+                format!("ai-models-{}", seq)
+            }
+        };
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let child_pid = Arc::new(AtomicU32::new(0));
+
+        let previous = {
+            let mut guard = self
+                .model_queries
+                .lock()
+                .map_err(|_| AppError::Watcher("failed to lock model query state".into()))?;
+            guard.insert(
+                id.clone(),
+                ActiveAiTask {
+                    cancel_tx,
+                    child_pid: Arc::clone(&child_pid),
+                },
+            )
+        };
+
+        if let Some(prev) = previous {
+            let _ = prev.cancel_tx.send(true);
+            let pid = prev.child_pid.load(Ordering::Acquire);
+            if pid > 0 {
+                terminate_process_group_force(pid);
+            }
+        }
+
+        Ok((id, cancel_rx, child_pid))
+    }
+
+    pub fn cancel_model_query(&self, query_id: Option<&str>) -> AppResult<bool> {
+        let targets: Vec<ActiveAiTask> = {
+            let mut guard = self
+                .model_queries
+                .lock()
+                .map_err(|_| AppError::Watcher("failed to lock model query state".into()))?;
+            match query_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => guard.remove(id).into_iter().collect(),
+                None => guard.drain().map(|(_, v)| v).collect(),
+            }
+        };
+
+        if targets.is_empty() {
+            return Ok(false);
+        }
+
+        for task in targets {
+            let _ = task.cancel_tx.send(true);
+            let pid = task.child_pid.load(Ordering::Acquire);
+            if pid > 0 {
+                terminate_process_group_graceful(pid);
+            }
+        }
+
+        Ok(true)
     }
 
     pub fn respond_permission(
@@ -451,6 +521,16 @@ impl AiRuntimeState {
             }
         }
 
+        if let Ok(mut guard) = self.model_queries.lock() {
+            for (_, task) in guard.drain() {
+                let _ = task.cancel_tx.send(true);
+                let pid = task.child_pid.load(Ordering::Acquire);
+                if pid > 0 {
+                    terminate_process_group_force(pid);
+                }
+            }
+        }
+
         if let Ok(mut guard) = self.acp_sessions.lock() {
             for (_, slot) in guard.drain() {
                 slot.force_kill_blocking();
@@ -583,6 +663,39 @@ pub async fn fetch_acp_registry() -> AppResult<registry::AcpRegistryResult> {
 #[tauri::command]
 pub async fn test_ai_connection(config: AiProviderConfig) -> AppResult<AiConnectionResult> {
     api_client::test_ai_connection(&config).await
+}
+
+#[tauri::command]
+pub async fn ai_list_models(
+    state: State<'_, AiRuntimeState>,
+    provider: AiProviderConfig,
+    cwd: Option<String>,
+    query_id: Option<String>,
+) -> AppResult<models::AiModelListResult> {
+    let (id, cancel_rx, child_pid) = state.register_model_query(query_id.as_deref())?;
+    let queries_map = Arc::clone(&state.model_queries);
+    let cwd_path = provider
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+
+    let res = models::list_provider_models(&provider, cwd_path.as_deref(), cancel_rx, child_pid).await;
+    if let Ok(mut guard) = queries_map.lock() {
+        guard.remove(&id);
+    }
+    res
+}
+
+#[tauri::command]
+pub fn ai_cancel_model_query(
+    state: State<'_, AiRuntimeState>,
+    query_id: Option<String>,
+) -> AppResult<bool> {
+    state.cancel_model_query(query_id.as_deref())
 }
 
 #[tauri::command]

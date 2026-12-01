@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::error::AppResult;
 
-pub const ACP_REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest";
+pub const ACP_REGISTRY_URL: &str =
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const ACP_REGISTRY_TIMEOUT_SECS: u64 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,12 +38,17 @@ pub fn builtin_acp_registry_entries() -> Vec<AcpRegistryEntry> {
             id: "antigravity".to_string(),
             name: "Antigravity".to_string(),
             version: None,
-            description: "Google Antigravity local ACP coding & writing agent.".to_string(),
+            description: "Google Antigravity local ACP coding & writing agent (requires agy >= 1.5.1)."
+                .to_string(),
             executable: "agy".to_string(),
-            args: vec!["acp".to_string()],
+            args: vec![
+                "acp".to_string(),
+                "--stdio".to_string(),
+                "--disable-telemetry".to_string(),
+            ],
             protocol: "acp".to_string(),
             homepage: Some("https://antigravity.google".to_string()),
-            install_hint: Some("agy acp".to_string()),
+            install_hint: Some("agy acp --stdio --disable-telemetry".to_string()),
         },
         AcpRegistryEntry {
             id: "opencode".to_string(),
@@ -60,12 +66,56 @@ pub fn builtin_acp_registry_entries() -> Vec<AcpRegistryEntry> {
             id: "gemini".to_string(),
             name: "Gemini CLI".to_string(),
             version: None,
-            description: "Google Gemini CLI with experimental ACP stdio mode.".to_string(),
+            description: "Google Gemini CLI with native ACP stdio mode.".to_string(),
             executable: "gemini".to_string(),
-            args: vec!["--experimental-acp".to_string()],
+            args: vec!["--acp".to_string()],
             protocol: "acp".to_string(),
             homepage: Some("https://github.com/google-gemini/gemini-cli".to_string()),
             install_hint: Some("npm i -g @google/gemini-cli".to_string()),
+        },
+        AcpRegistryEntry {
+            id: "hermes".to_string(),
+            name: "Hermes Agent".to_string(),
+            version: None,
+            description: "Hermes local developer agent with native ACP v1 server.".to_string(),
+            executable: "hermes".to_string(),
+            args: vec!["acp".to_string()],
+            protocol: "acp".to_string(),
+            homepage: None,
+            install_hint: Some("hermes acp".to_string()),
+        },
+        AcpRegistryEntry {
+            id: "qwen".to_string(),
+            name: "Qwen Code".to_string(),
+            version: None,
+            description: "Qwen Code CLI with native ACP stdio mode.".to_string(),
+            executable: "qwen".to_string(),
+            args: vec!["--acp".to_string()],
+            protocol: "acp".to_string(),
+            homepage: Some("https://github.com/QwenLM/qwen-code".to_string()),
+            install_hint: Some("npm i -g @qwen-code/qwen-code".to_string()),
+        },
+        AcpRegistryEntry {
+            id: "cline".to_string(),
+            name: "Cline".to_string(),
+            version: None,
+            description: "Cline autonomous coding agent with native ACP stdio mode.".to_string(),
+            executable: "cline".to_string(),
+            args: vec!["--acp".to_string()],
+            protocol: "acp".to_string(),
+            homepage: Some("https://cline.bot".to_string()),
+            install_hint: Some("cline --acp".to_string()),
+        },
+        AcpRegistryEntry {
+            id: "codebuddy".to_string(),
+            name: "CodeBuddy Code".to_string(),
+            version: None,
+            description: "CodeBuddy Code CLI with native ACP stdio mode.".to_string(),
+            executable: "codebuddy".to_string(),
+            args: vec!["--acp".to_string()],
+            protocol: "acp".to_string(),
+            homepage: None,
+            install_hint: Some("codebuddy --acp".to_string()),
         },
         AcpRegistryEntry {
             id: "goose".to_string(),
@@ -82,25 +132,28 @@ pub fn builtin_acp_registry_entries() -> Vec<AcpRegistryEntry> {
             id: "claude-code-acp".to_string(),
             name: "Claude Code (ACP)".to_string(),
             version: None,
-            description: "ACP adapter for Anthropic Claude Code via Zed Industries bridge."
+            description: "Official ACP adapter for Anthropic Claude Code (@agentclientprotocol/claude-agent-acp)."
                 .to_string(),
             executable: "npx".to_string(),
-            args: vec!["-y".to_string(), "@zed-industries/claude-code-acp".to_string()],
+            args: vec![
+                "-y".to_string(),
+                "@agentclientprotocol/claude-agent-acp".to_string(),
+            ],
             protocol: "acp".to_string(),
-            homepage: Some("https://github.com/zed-industries/claude-code-acp".to_string()),
-            install_hint: Some("npx -y @zed-industries/claude-code-acp".to_string()),
+            homepage: Some("https://github.com/agentclientprotocol/claude-agent-acp".to_string()),
+            install_hint: Some("npx -y @agentclientprotocol/claude-agent-acp".to_string()),
         },
         AcpRegistryEntry {
             id: "codex-acp".to_string(),
             name: "Codex (ACP)".to_string(),
             version: None,
-            description: "ACP adapter for OpenAI Codex CLI via Zed Industries bridge."
+            description: "Official ACP adapter for OpenAI Codex CLI (@agentclientprotocol/codex-acp)."
                 .to_string(),
             executable: "npx".to_string(),
-            args: vec!["-y".to_string(), "@zed-industries/codex-acp".to_string()],
+            args: vec!["-y".to_string(), "@agentclientprotocol/codex-acp".to_string()],
             protocol: "acp".to_string(),
-            homepage: Some("https://github.com/zed-industries/codex-acp".to_string()),
-            install_hint: Some("npx -y @zed-industries/codex-acp".to_string()),
+            homepage: Some("https://github.com/agentclientprotocol/codex-acp".to_string()),
+            install_hint: Some("npx -y @agentclientprotocol/codex-acp".to_string()),
         },
     ]
 }

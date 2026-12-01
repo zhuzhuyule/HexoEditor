@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { ModelSelectorBar } from "@/components/ai/ModelSelectorBar";
 import { Button } from "@/components/ui/button";
 import {
   buildSiteAwarePrompt,
@@ -78,6 +79,9 @@ export function resolveActiveAiProvider(
   discoveredAgents: DiscoveredAgent[]
 ): AiProviderConfig {
   const key = aiSettings.selectedProviderKey || "api";
+  const selectedProviderModel =
+    aiSettings.providerModels?.[key]?.trim() || null;
+
   if (key.startsWith("profile:")) {
     const profileId = key.slice("profile:".length);
     const matchedProfile = (aiSettings.customAcpProfiles ?? []).find(
@@ -92,7 +96,7 @@ export function resolveActiveAiProvider(
         cwd: matchedProfile.cwd || null,
         baseUrl: null,
         apiKey: null,
-        model: null,
+        model: selectedProviderModel,
       };
     }
   }
@@ -108,7 +112,7 @@ export function resolveActiveAiProvider(
         cwd: null,
         baseUrl: null,
         apiKey: null,
-        model: null,
+        model: selectedProviderModel,
       };
     }
   }
@@ -523,6 +527,42 @@ export function AiAssistantDrawer({
     return "api";
   }, [aiSettings.selectedProviderKey, discoveredAgents, enabledCustomProfiles]);
 
+  const activeProviderConfig = useMemo(
+    () =>
+      resolveActiveAiProvider(
+        { ...aiSettings, selectedProviderKey: selectedValue },
+        discoveredAgents
+      ),
+    [aiSettings, discoveredAgents, selectedValue]
+  );
+
+  const activeSelectedModel = useMemo(() => {
+    if (selectedValue === "api") {
+      return aiSettings.model || "";
+    }
+    return aiSettings.providerModels?.[selectedValue] ?? "";
+  }, [aiSettings.model, aiSettings.providerModels, selectedValue]);
+
+  const handleSelectActiveModel = useCallback(
+    (modelId: string) => {
+      const trimmed = modelId.trim();
+      if (selectedValue === "api") {
+        onAiSettingsChange({ model: trimmed });
+        return;
+      }
+      const nextMap: Record<string, string> = {
+        ...(aiSettings.providerModels ?? {}),
+      };
+      if (trimmed) {
+        nextMap[selectedValue] = trimmed;
+      } else {
+        delete nextMap[selectedValue];
+      }
+      onAiSettingsChange({ providerModels: nextMap });
+    },
+    [aiSettings.providerModels, onAiSettingsChange, selectedValue]
+  );
+
   const handleRefreshAgents = async () => {
     if (!onRefreshAgents || refreshingAgents) return;
     setRefreshingAgents(true);
@@ -723,6 +763,19 @@ export function AiAssistantDrawer({
             <span>{isEn ? "Registry" : "目录"}</span>
           </Button>
         </div>
+
+        {/* Per-Provider Model Selector (API & ACP/CLI, Free-First 4-Tier + Query/Cancel) */}
+        <ModelSelectorBar
+          locale={locale}
+          providerKey={selectedValue}
+          providerConfig={activeProviderConfig}
+          selectedModel={activeSelectedModel}
+          onSelectModel={handleSelectActiveModel}
+          cwd={activeProviderConfig.cwd || activeSiteRoot}
+          compact
+          autoProbe
+          testIdPrefix="drawer-ai-model"
+        />
 
         {/* ACP Registry Light-Mode Popover */}
         {registryOpen && (

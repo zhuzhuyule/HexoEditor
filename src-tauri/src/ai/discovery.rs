@@ -23,7 +23,7 @@ const KNOWN_AGENT_SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "antigravity",
         bin: "agy",
-        args: &["acp"],
+        args: &["acp", "--stdio", "--disable-telemetry"],
         protocol: "acp",
         label: "Antigravity (ACP)",
     },
@@ -37,9 +37,37 @@ const KNOWN_AGENT_SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "gemini",
         bin: "gemini",
-        args: &["--experimental-acp"],
+        args: &["--acp"],
         protocol: "acp",
         label: "Gemini CLI (ACP)",
+    },
+    AgentSpec {
+        id: "hermes",
+        bin: "hermes",
+        args: &["acp"],
+        protocol: "acp",
+        label: "Hermes Agent (ACP)",
+    },
+    AgentSpec {
+        id: "qwen",
+        bin: "qwen",
+        args: &["--acp"],
+        protocol: "acp",
+        label: "Qwen Code (ACP)",
+    },
+    AgentSpec {
+        id: "cline",
+        bin: "cline",
+        args: &["--acp"],
+        protocol: "acp",
+        label: "Cline (ACP)",
+    },
+    AgentSpec {
+        id: "codebuddy",
+        bin: "codebuddy",
+        args: &["--acp"],
+        protocol: "acp",
+        label: "CodeBuddy Code (ACP)",
     },
     AgentSpec {
         id: "goose",
@@ -51,7 +79,13 @@ const KNOWN_AGENT_SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "claude",
         bin: "claude",
-        args: &["-p", "--output-format", "stream-json", "--verbose"],
+        args: &[
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--verbose",
+        ],
         protocol: "cli",
         label: "Claude Code CLI",
     },
@@ -65,9 +99,16 @@ const KNOWN_AGENT_SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "cursor",
         bin: "cursor-agent",
-        args: &[],
+        args: &["-p", "--output-format", "stream-json", "--stream-partial-output"],
         protocol: "cli",
         label: "Cursor Agent CLI",
+    },
+    AgentSpec {
+        id: "qoder",
+        bin: "qodercli",
+        args: &["-p", "-f", "stream-json"],
+        protocol: "cli",
+        label: "Qoder CLI",
     },
 ];
 
@@ -84,14 +125,16 @@ pub fn user_home_dir() -> Option<PathBuf> {
     }
 }
 
-/// Builds deduplicated candidate directories for discovering local ACP/CLI agents,
-/// reusing `hexo_cli::build_candidate_path_dirs` and appending common agent bin directories.
+/// Builds deduplicated candidate directories for discovering local ACP/CLI agents.
+/// Per `acp-integration v1.2.0`, native install directories (`~/.local/bin`, `~/.opencode/bin`,
+/// Homebrew, `~/.bun/bin`, `~/.cargo/bin`) are ordered BEFORE `nvm`/`pnpm`/`$PATH` to prevent
+/// stale Node-installed shims from shadowing native binaries.
 pub fn build_ai_candidate_path_dirs(
     home_dir: Option<&Path>,
     existing_path: Option<&OsStr>,
 ) -> Vec<PathBuf> {
-    let mut dirs = build_candidate_path_dirs(None, home_dir, existing_path);
-    let mut seen: HashSet<PathBuf> = dirs.iter().cloned().collect();
+    let mut dirs = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
 
     let mut push_if_dir = |p: PathBuf| {
         if !p.as_os_str().is_empty() && p.is_dir() && seen.insert(p.clone()) {
@@ -100,14 +143,29 @@ pub fn build_ai_candidate_path_dirs(
     };
 
     if let Some(home) = home_dir {
-        for extra in [
-            home.join(".opencode/bin"),
+        for native_dir in [
             home.join(".local/bin"),
+            home.join(".opencode/bin"),
+            home.join(".bun/bin"),
             home.join(".cargo/bin"),
-            home.join(".npm-global/bin"),
         ] {
-            push_if_dir(extra);
+            push_if_dir(native_dir);
         }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            push_if_dir(PathBuf::from(sys_dir));
+        }
+    }
+
+    for dir in build_candidate_path_dirs(None, home_dir, existing_path) {
+        push_if_dir(dir);
+    }
+
+    if let Some(home) = home_dir {
+        push_if_dir(home.join(".npm-global/bin"));
     }
 
     dirs
@@ -346,7 +404,7 @@ mod tests {
         assert_eq!(agents.len(), 3);
         assert_eq!(agents[0].id, "antigravity");
         assert_eq!(agents[0].protocol, "acp");
-        assert_eq!(agents[0].args, vec!["acp"]);
+        assert_eq!(agents[0].args, vec!["acp", "--stdio", "--disable-telemetry"]);
         assert_eq!(agents[0].version.as_deref(), Some("1.5.17"));
 
         assert_eq!(agents[1].id, "opencode");
