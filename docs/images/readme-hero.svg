@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">HexoEditor V2</title>
+  <desc id="hero-desc">面向 Hexo 与 Hugo 的原生轻量 Markdown 桌面写作工作台，右侧是一篇带 Front-Matter 的文章示意。</desc>
+
+  <rect width="1200" height="340" rx="24" fill="#FAF8F4"/>
+
+  <g id="title-block" transform="translate(64 0)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <!-- App icon: hexagon with an M -->
+    <g transform="translate(0 62) scale(0.18)">
+      <path fill="#1F2328" d="M256 26L56 141v231l200 114 200-115V141L256 26zm-96 334V160l20-11 20 11 55 150 55-150 20-11 20 11v201l-14 9-16-10V210l-50 131-15 10-15-10-50-131v151l-15 10-15-11z"/>
+    </g>
+
+    <text x="0" y="46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" letter-spacing="3" fill="#6E6A63">HEXO · HUGO · MARKDOWN</text>
+
+    <text x="116" y="134" font-size="72" font-weight="700" fill="#1F2328">HexoEditor</text>
+    <rect x="512" y="84" width="62" height="40" rx="20" fill="none" stroke="#C2410C" stroke-width="2"/>
+    <text x="543" y="111" font-size="22" font-weight="700" text-anchor="middle" fill="#C2410C">V2</text>
+
+    <text x="0" y="196" font-size="30" font-weight="600" fill="#1F2328">原生轻量的 Markdown 桌面写作工作台</text>
+    <text x="0" y="234" font-size="20" fill="#6E6A63">写文章、管图片、调 AI、跑预览与部署，Hexo 与 Hugo 都认得。</text>
+
+    <text x="0" y="280" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#6E6A63">Tauri v2 + Rust<tspan fill="#C2410C">  ·  </tspan>macOS / Windows / Linux<tspan fill="#C2410C">  ·  </tspan>安装包 ≈ 9 MB</text>
+  </g>
+
+  <g id="document-specimen" transform="translate(724 56)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="412" height="228" rx="16" fill="#FFFFFF" stroke="#E2DDD3"/>
+
+    <text x="24" y="36" font-size="14" fill="#6E6A63">source/_posts/hello-world.md</text>
+    <line x1="24" y1="54" x2="388" y2="54" stroke="#EDE9E1"/>
+
+    <text x="24" y="84" font-size="18" fill="#6E6A63">---</text>
+    <text x="24" y="108" font-size="16"><tspan fill="#6E6A63">title: </tspan><tspan fill="#1F2328">你好，世界</tspan></text>
+    <text x="24" y="132" font-size="16"><tspan fill="#6E6A63">date: </tspan><tspan fill="#1F2328">2026-12-05 09:30:00</tspan></text>
+    <text x="24" y="156" font-size="16"><tspan fill="#6E6A63">tags: </tspan><tspan fill="#1F2328">[随笔, 折腾]</tspan></text>
+    <text x="24" y="180" font-size="18" fill="#6E6A63">---</text>
+
+    <text x="24" y="216" font-size="24" font-weight="700" fill="#C2410C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif">#</text>
+    <text x="52" y="216" font-size="24" font-weight="700" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif">你好，世界</text>
+    <rect x="178" y="196" width="3" height="26" fill="#C2410C"/>
+  </g>
+</svg>

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-labelledby="svc-title svc-desc">
+  <title id="svc-title">HexoEditor 关联的服务</title>
+  <desc id="svc-desc">HexoEditor 位于中心。左侧是本机的站点目录、hexo 与 hugo 命令行、ACP Agent 和本地模型；右侧是需要联网的 AI API、图床服务和 GitHub Releases；下方通过内置 MCP Server 把站点交给其它 AI 客户端。</desc>
+
+  <rect width="1200" height="440" rx="24" fill="#FAF8F4"/>
+
+  <g id="connectors" stroke="#C9C3B8" stroke-width="1.5" fill="none">
+    <path d="M484 236 L416 136"/>
+    <path d="M484 236 L416 236"/>
+    <path d="M484 236 L416 336"/>
+    <path d="M716 236 L784 136"/>
+    <path d="M716 236 L784 236"/>
+    <path d="M716 236 L784 336"/>
+    <path d="M600 276 L600 308"/>
+    <path d="M594 302 L600 312 L606 302"/>
+  </g>
+
+  <g id="local-column" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="64" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" letter-spacing="3" fill="#6E6A63">本机</text>
+    <line x1="64" y1="82" x2="416" y2="82" stroke="#E2DDD3"/>
+
+    <g transform="translate(64 96)">
+      <rect width="352" height="80" rx="14" fill="#FFFFFF" stroke="#E2DDD3"/>
+      <text x="22" y="34" font-size="20" font-weight="600" fill="#1F2328">站点目录</text>
+      <text x="22" y="60" font-size="15" fill="#6E6A63">Markdown · 图片 · 配置文件</text>
+    </g>
+    <g transform="translate(64 196)">
+      <rect width="352" height="80" rx="14" fill="#FFFFFF" stroke="#E2DDD3"/>
+      <text x="22" y="34" font-size="20" font-weight="600" fill="#1F2328">hexo / hugo CLI</text>
+      <text x="22" y="60" font-size="15" fill="#6E6A63">本地预览 · 构建 · 部署</text>
+    </g>
+    <g transform="translate(64 296)">
+      <rect width="352" height="80" rx="14" fill="#FFFFFF" stroke="#E2DDD3"/>
+      <text x="22" y="34" font-size="20" font-weight="600" fill="#1F2328">AI Agent 与本地模型</text>
+      <text x="22" y="60" font-size="15" fill="#6E6A63">ACP Agent · Ollama / LM Studio</text>
+    </g>
+  </g>
+
+  <g id="network-column" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="784" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" letter-spacing="3" fill="#6E6A63">网络服务</text>
+    <line x1="784" y1="82" x2="1136" y2="82" stroke="#E2DDD3"/>
+
+    <g transform="translate(784 96)">
+      <rect width="352" height="80" rx="14" fill="#FFFFFF" stroke="#E2DDD3"/>
+      <text x="22" y="34" font-size="20" font-weight="600" fill="#1F2328">AI API</text>
+      <text x="22" y="60" font-size="15" fill="#6E6A63">OpenAI 兼容 · Anthropic</text>
+    </g>
+    <g transform="translate(784 196)">
+      <rect width="352" height="80" rx="14" fill="#FFFFFF" stroke="#E2DDD3"/>
+      <text x="22" y="34" font-size="20" font-weight="600" fill="#1F2328">图床服务</text>
+      <text x="22" y="60" font-size="15" fill="#6E6A63">PicGo/PicList · S3/R2 · OSS · COS</text>
+    </g>
+    <g transform="translate(784 296)">
+      <rect width="352" height="80" rx="14" fill="#FFFFFF" stroke="#E2DDD3"/>
+      <text x="22" y="34" font-size="20" font-weight="600" fill="#1F2328">GitHub Releases</text>
+      <text x="22" y="60" font-size="15" fill="#6E6A63">下载发布版 · 应用内自动更新</text>
+    </g>
+  </g>
+
+  <g id="center-node" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+    <rect x="484" y="196" width="232" height="80" rx="16" fill="#1F2328"/>
+    <text x="600" y="232" font-size="26" font-weight="700" fill="#FFFFFF">HexoEditor</text>
+    <text x="600" y="257" font-size="14" fill="#D6D3CD">Tauri v2 + Rust 桌面应用</text>
+  </g>
+
+  <g id="mcp-node" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <rect x="470" y="314" width="260" height="56" rx="16" fill="#FFFFFF" stroke="#E2DDD3"/>
+    <text x="600" y="349" font-size="18" font-weight="600" text-anchor="middle" fill="#1F2328">内置 MCP Server（stdio）</text>
+    <text x="600" y="402" font-size="15" text-anchor="middle" fill="#6E6A63">把站点交给 Claude Desktop、Cursor 等 AI 客户端读写</text>
+  </g>
+</svg>
