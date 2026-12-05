@@ -36,7 +36,7 @@ impl Default for FileWatcherState {
 }
 
 #[cfg(target_os = "windows")]
-fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(rest) = raw.strip_prefix(r"\\?\") {
         if !rest.starts_with("UNC\\") {
@@ -47,7 +47,7 @@ fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
@@ -206,7 +206,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let nonexistent = dir.path().join("future-post.md");
         let normalized = normalize_path(&nonexistent);
-        let canon_dir = std::fs::canonicalize(dir.path()).unwrap();
+        let canon_dir =
+            strip_windows_verbatim_prefix(std::fs::canonicalize(dir.path()).unwrap());
         assert_eq!(normalized, canon_dir.join("future-post.md"));
     }
 }

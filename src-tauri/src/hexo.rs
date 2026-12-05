@@ -2419,7 +2419,7 @@ mod tests {
         assert!(created.is_draft);
         assert!(created.has_asset_folder);
         assert_eq!(created.slug, "My-Hugo-Bundle");
-        assert!(created.file_path.ends_with("content/posts/My-Hugo-Bundle/index.md"));
+        assert!(Path::new(&created.file_path).ends_with("content/posts/My-Hugo-Bundle/index.md"));
         assert!(Path::new(&created.file_path).is_file());
 
         // Toggle draft in-place without moving file
@@ -2452,7 +2452,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(renamed.new_slug, "Renamed-Bundle");
-        assert!(renamed.new_file_path.ends_with("content/posts/Renamed-Bundle/index.md"));
+        assert!(Path::new(&renamed.new_file_path).ends_with("content/posts/Renamed-Bundle/index.md"));
         assert!(!bundle_dir.exists());
         assert!(root.join("content/posts/Renamed-Bundle/cover.png").is_file());
         assert!(renamed.updated_content.contains("![cover](cover.png)"));
@@ -2522,9 +2522,7 @@ mod tests {
         assert_eq!(vpn_post.slug, "diy-multi-region-vpn-stack");
         assert_eq!(vpn_post.title, "自建多区域 VPN 节点架构指南");
         assert!(!vpn_post.is_draft);
-        assert!(vpn_post
-            .file_path
-            .ends_with("content/posts/diy-multi-region-vpn-stack/index.md"));
+        assert!(Path::new(&vpn_post.file_path).ends_with("content/posts/diy-multi-region-vpn-stack/index.md"));
 
         // Move published bundle into content/d/ and publish it back to content/posts/
         let moved_draft = toggle_post_draft(root_str, &vpn_post.file_path).unwrap();

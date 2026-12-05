@@ -511,6 +511,7 @@ pub fn resolve_quick_open_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::watcher::strip_windows_verbatim_prefix;
     use tempfile::TempDir;
 
     fn write_file(path: &Path, content: &str) {
@@ -633,7 +634,7 @@ mod tests {
 
         let root_str = root.to_str().unwrap();
         let post_str = post.to_str().unwrap();
-        let canon_root = fs::canonicalize(root).unwrap();
+        let canon_root = strip_windows_verbatim_prefix(fs::canonicalize(root).unwrap());
 
         let r_post_dir =
             resolve_quick_open_target("post_dir", Some(root_str), Some(post_str), true, None)
@@ -826,7 +827,7 @@ mod tests {
         assert!(r_bundle_assets.exists);
         assert_eq!(
             PathBuf::from(r_bundle_assets.value),
-            fs::canonicalize(root.join("content/posts/my-bundle")).unwrap()
+            strip_windows_verbatim_prefix(fs::canonicalize(root.join("content/posts/my-bundle")).unwrap())
         );
     }
 }
