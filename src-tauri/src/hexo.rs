@@ -2527,16 +2527,12 @@ mod tests {
         // Move published bundle into content/d/ and publish it back to content/posts/
         let moved_draft = toggle_post_draft(root_str, &vpn_post.file_path).unwrap();
         assert!(moved_draft.is_draft);
-        assert!(moved_draft
-            .file_path
-            .ends_with("content/d/diy-multi-region-vpn-stack/index.md"));
+        assert!(Path::new(&moved_draft.file_path).ends_with("content/d/diy-multi-region-vpn-stack/index.md"));
         assert!(!Path::new(&vpn_post.file_path).exists());
 
         let republished = toggle_post_draft(root_str, &moved_draft.file_path).unwrap();
         assert!(!republished.is_draft);
-        assert!(republished
-            .file_path
-            .ends_with("content/posts/diy-multi-region-vpn-stack/index.md"));
+        assert!(Path::new(&republished.file_path).ends_with("content/posts/diy-multi-region-vpn-stack/index.md"));
     }
 
     #[test]
