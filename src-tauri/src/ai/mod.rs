@@ -549,32 +549,11 @@ pub(crate) fn terminate_process_group_graceful(pid: u32) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let pgid_arg = format!("-{}", pid);
-        let ok = std::process::Command::new("kill")
-            .args(["-TERM", &pgid_arg])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
+        crate::process::signal_process_tree(pid, libc::SIGTERM);
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        crate::process::terminate_process_tree(pid);
     }
 }
 
@@ -584,25 +563,11 @@ pub(crate) fn terminate_process_group_force(pid: u32) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let pgid_arg = format!("-{}", pid);
-        let ok = std::process::Command::new("kill")
-            .args(["-KILL", &pgid_arg])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            let _ = std::process::Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
+        crate::process::signal_process_tree(pid, libc::SIGKILL);
     }
     #[cfg(target_os = "windows")]
     {
-        terminate_process_group_graceful(pid);
+        crate::process::terminate_process_tree(pid);
     }
 }
 

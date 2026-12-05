@@ -37,6 +37,9 @@ base64 = "0.22"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 

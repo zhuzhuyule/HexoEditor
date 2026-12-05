@@ -577,56 +577,26 @@ pub fn extract_hexo_server_url(line: &str) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn send_unix_signal(pid: u32, signal: &str) {
-    let pgid_arg = format!("-{}", pid);
-    let pgid_ok = std::process::Command::new("kill")
-        .args([signal, &pgid_arg])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !pgid_ok {
-        let _ = std::process::Command::new("kill")
-            .args([signal, &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn terminate_windows_pid(pid: u32) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
 
 fn terminate_process_tree_graceful(pid: u32) {
     #[cfg(not(target_os = "windows"))]
     {
-        send_unix_signal(pid, "-TERM");
+        crate::process::signal_process_tree(pid, libc::SIGTERM);
     }
     #[cfg(target_os = "windows")]
     {
-        terminate_windows_pid(pid);
+        crate::process::terminate_process_tree(pid);
     }
 }
 
 fn terminate_process_tree_force(pid: u32) {
     #[cfg(not(target_os = "windows"))]
     {
-        send_unix_signal(pid, "-KILL");
+        crate::process::signal_process_tree(pid, libc::SIGKILL);
     }
     #[cfg(target_os = "windows")]
     {
-        terminate_windows_pid(pid);
+        crate::process::terminate_process_tree(pid);
     }
 }
 

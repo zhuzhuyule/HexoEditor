@@ -6,6 +6,7 @@ mod image_bed;
 mod images;
 pub mod mcp;
 mod models;
+mod process;
 mod theme_css;
 mod watcher;
 
