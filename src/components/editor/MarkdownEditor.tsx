@@ -172,6 +172,33 @@ const minimalistLightTheme = EditorView.theme({
     borderLeftColor: "var(--he-text-primary, #18181b)",
     borderLeftWidth: "1.5px",
   },
+  ".cm-selectionMatch": {
+    backgroundColor:
+      "color-mix(in srgb, var(--he-selection, #dbeafe) 70%, transparent)",
+  },
+  ".cm-panels": {
+    backgroundColor: "var(--he-bg-elevated, #ffffff)",
+    color: "var(--he-text-primary, #18181b)",
+  },
+  ".cm-panels.cm-panels-top": {
+    borderBottom: "1px solid var(--he-border-subtle, #e4e4e7)",
+  },
+  ".cm-panels.cm-panels-bottom": {
+    borderTop: "1px solid var(--he-border-subtle, #e4e4e7)",
+  },
+  ".cm-textfield": {
+    backgroundColor: "var(--he-bg-app, #ffffff)",
+    color: "var(--he-text-primary, #18181b)",
+    border: "1px solid var(--he-border-subtle, #e4e4e7)",
+    borderRadius: "4px",
+  },
+  ".cm-button": {
+    backgroundImage: "none",
+    backgroundColor: "var(--he-bg-muted, #f4f4f5)",
+    color: "var(--he-text-primary, #18181b)",
+    border: "1px solid var(--he-border-subtle, #e4e4e7)",
+    borderRadius: "4px",
+  },
 });
 
 function createTypographyTheme(

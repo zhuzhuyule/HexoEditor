@@ -1,6 +1,6 @@
 export type Locale = "zh-CN" | "en-US";
 
-export type SiteEngine = "hexo" | "hugo";
+export type SiteEngine = "hexo" | "hugo" | "markdown";
 
 export type ViewMode = "write" | "split" | "read" | "focus";
 
@@ -40,6 +40,8 @@ export interface HexoSiteConfig {
   hasPostsDir: boolean;
   hasDraftsDir: boolean;
   hasScaffoldPost: boolean;
+  theme?: string | null;
+  deployStrategy?: string | null;
 }
 
 export interface PostSummary {
@@ -136,6 +138,8 @@ export interface EditorTab {
   sourceDir: string;
   modifiedMs: number;
   externalChange: ExternalChangeEvent | null;
+  externalDiskContent?: string | null;
+  autoSyncedAt?: number | null;
   cursorLine: number;
   cursorCol: number;
 }

@@ -825,8 +825,8 @@ export function SettingsDialog({
                     label={isEn ? "External File Changes" : "外部修改策略"}
                     hint={
                       isEn
-                        ? "Behavior when an open file is modified outside the app"
-                        : "检测到文件在外部被修改时的默认处理方式"
+                        ? "Clean tabs auto-sync; dirty tabs with disk conflicts are locked safely"
+                        : "未修改文档自动刷新并提示；有未保存改动且内容冲突时临时加锁保护"
                     }
                   >
                     <SegmentedControl<ExternalChangePolicy>

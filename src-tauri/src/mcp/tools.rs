@@ -161,6 +161,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "required": ["title"],
                 "properties": {
                     "title": { "type": "string", "minLength": 1 },
+                    "slug": { "type": "string", "description": "Optional custom filename or Hugo Page Bundle directory slug (e.g. diy-multi-region-vpn-stack)." },
                     "is_draft": { "type": "boolean", "default": false },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "categories": { "type": "array", "items": { "type": "string" } },
@@ -673,6 +674,7 @@ fn tool_scan_unused_images(args: Value, config: &McpServerConfig) -> AppResult<V
 #[derive(Deserialize)]
 struct CreatePostArgs {
     title: String,
+    slug: Option<String>,
     is_draft: Option<bool>,
     tags: Option<Vec<String>>,
     categories: Option<Vec<String>>,
@@ -715,9 +717,10 @@ fn tool_create_post(args: Value, config: &McpServerConfig) -> AppResult<Value> {
     let root = resolve_site_root(parsed.site_root.as_deref(), config)?;
     let root_str = root.to_string_lossy().to_string();
 
-    let mut summary = hexo::create_hexo_post(
+    let mut summary = hexo::create_hexo_post_with_slug(
         &root_str,
         title,
+        parsed.slug.as_deref(),
         parsed.is_draft.unwrap_or(false),
         parsed.tags.unwrap_or_default(),
         parsed.categories.unwrap_or_default(),
@@ -919,7 +922,12 @@ fn tool_build_site(args: Value, config: &McpServerConfig) -> AppResult<Value> {
 
     let invocation = match engine {
         SiteEngine::Hexo => resolve_hexo_invocation(&root, action)?,
-        SiteEngine::Hugo => resolve_hugo_invocation(&root, Vec::new())?,
+        SiteEngine::Hugo => resolve_hugo_invocation(&root, vec!["--minify".into()])?,
+        SiteEngine::Markdown => {
+            return Err(AppError::InvalidInput(
+                "Static build requires a Hexo or Hugo site.".into(),
+            ));
+        }
     };
 
     let out = run_invocation_sync(&root, &invocation)?;
@@ -1024,6 +1032,9 @@ fn tool_publish_site(args: Value, config: &McpServerConfig) -> AppResult<Value> 
                 "stderr": combined_stderr,
             }))
         }
+        SiteEngine::Markdown => Err(AppError::InvalidInput(
+            "Site publishing requires a Hexo or Hugo site.".into(),
+        )),
     }
 }
 

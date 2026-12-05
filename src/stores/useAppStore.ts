@@ -17,9 +17,12 @@ import type {
 } from "@/lib/tauri/hexoApi";
 import * as imageBedApi from "@/lib/tauri/imageBedApi";
 import type { ImageBedUploadBatchResult } from "@/lib/tauri/imageBedApi";
-import { sanitizeCustomThemeRecord } from "@/lib/theme/applyTheme";
+import {
+  resolveAppTheme,
+  sanitizeCustomThemeRecord,
+} from "@/lib/theme/applyTheme";
 import { DEFAULT_APP_THEME_ID } from "@/lib/theme/presets";
-import { getFileName, isPathInsideDir, normalizeFsPath } from "@/lib/utils";
+import { getFileName, getPostSlugFromPath, isPathInsideDir, normalizeFsPath } from "@/lib/utils";
 import type { CustomAppTheme } from "@/types/theme";
 import type {
   EditorTab,
@@ -178,6 +181,7 @@ interface AppState {
   clearRecentEntries: () => void;
 
   setEditorPrefs: (patch: Partial<EditorPreferences>) => void;
+  toggleThemeMode: () => void;
   resetEditorPrefs: () => void;
   saveCustomTheme: (theme: CustomAppTheme, apply?: boolean) => void;
   deleteCustomTheme: (id: string) => void;
@@ -223,6 +227,7 @@ interface AppState {
   createScratchTab: () => void;
   createNewPost: (params: {
     title: string;
+    slug?: string;
     isDraft: boolean;
     tags: string[];
     categories: string[];
@@ -243,8 +248,13 @@ interface AppState {
   renameTabPostWithAssets: (tabId: string, newTitleOrSlug: string) => Promise<void>;
 
   handleExternalChange: (event: ExternalChangeEvent) => void;
-  reloadTabFromDisk: (tabId: string) => Promise<void>;
+  reloadTabFromDisk: (
+    tabId: string,
+    options?: { notifyAutoSynced?: boolean }
+  ) => Promise<void>;
   dismissExternalChange: (tabId: string) => void;
+  dismissAutoSyncNotice: (tabId: string) => void;
+  forkTabConflictCopy: (tabId: string) => Promise<string | null>;
 }
 
 interface InFlightSave {
@@ -268,8 +278,16 @@ function deriveTabTitle(filePath: string | null, content: string, fallback: stri
   if (parsed.hasFrontMatter && parsed.data.title.trim()) {
     return parsed.data.title.trim();
   }
+  const h1Match = parsed.body.match(/^\s*#\s+(.+?)\s*#*$/m);
+  if (h1Match?.[1]?.trim()) {
+    return h1Match[1].trim();
+  }
   if (filePath) {
-    return getFileName(filePath);
+    const name = getFileName(filePath);
+    if (/^index\.(md|markdown|mdx)$/i.test(name)) {
+      return getPostSlugFromPath(filePath);
+    }
+    return name;
   }
   return fallback;
 }
@@ -312,6 +330,15 @@ function sanitizeEditorPrefs(
     typeof merged.appThemeId === "string" && merged.appThemeId.trim()
       ? merged.appThemeId.trim()
       : DEFAULT_APP_THEME_ID;
+  const lastLightThemeId =
+    typeof merged.lastLightThemeId === "string" &&
+    merged.lastLightThemeId.trim()
+      ? merged.lastLightThemeId.trim()
+      : undefined;
+  const lastDarkThemeId =
+    typeof merged.lastDarkThemeId === "string" && merged.lastDarkThemeId.trim()
+      ? merged.lastDarkThemeId.trim()
+      : undefined;
 
   return {
     fontFamily:
@@ -339,8 +366,60 @@ function sanitizeEditorPrefs(
         ? merged.uiFontSize
         : "md",
     appThemeId,
+    ...(lastLightThemeId ? { lastLightThemeId } : {}),
+    ...(lastDarkThemeId ? { lastDarkThemeId } : {}),
     customThemes,
   };
+}
+
+async function resolveConflictCopyPath(
+  originalFilePath: string,
+  knownPaths: Set<string>
+): Promise<string> {
+  const clean = originalFilePath.replace(/\\/g, "/");
+  const lastSlash = clean.lastIndexOf("/");
+  const parentDir = lastSlash >= 0 ? clean.slice(0, lastSlash) : "";
+  const fileName = lastSlash >= 0 ? clean.slice(lastSlash + 1) : clean;
+  const isPageBundle =
+    /^index\.(md|markdown|mdx)$/i.test(fileName) &&
+    parentDir.lastIndexOf("/") > 0;
+
+  const buildCandidate = (index: number): string => {
+    const suffix = index === 1 ? "-copy" : `-copy-${index}`;
+    if (isPageBundle) {
+      const bundleSlash = parentDir.lastIndexOf("/");
+      const bundleParent = parentDir.slice(0, bundleSlash);
+      const rawBundleSlug = parentDir.slice(bundleSlash + 1);
+      const baseSlug =
+        rawBundleSlug.replace(/-copy(?:-\d+)?$/i, "") || "post";
+      return `${bundleParent}/${baseSlug}${suffix}/${fileName}`;
+    }
+    const extMatch = fileName.match(/\.(md|markdown|mdx)$/i);
+    const ext = extMatch ? extMatch[0] : ".md";
+    const rawStem = extMatch ? fileName.slice(0, -ext.length) : fileName;
+    const baseStem = rawStem.replace(/-copy(?:-\d+)?$/i, "") || "untitled";
+    return parentDir
+      ? `${parentDir}/${baseStem}${suffix}${ext}`
+      : `${baseStem}${suffix}${ext}`;
+  };
+
+  for (let i = 1; i <= 50; i++) {
+    const candidate = buildCandidate(i);
+    if (knownPaths.has(normalizeFsPath(candidate))) {
+      continue;
+    }
+    if (api.isTauriRuntime()) {
+      try {
+        await api.readDocument(candidate);
+        continue;
+      } catch {
+        // Candidate does not exist on disk yet — safe to create
+      }
+    }
+    return candidate;
+  }
+
+  return buildCandidate(Date.now());
 }
 
 function sanitizeCustomAcpProfiles(raw: unknown): NonNullable<AiSettings["customAcpProfiles"]> {
@@ -631,9 +710,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       lastActiveFilePath.trim() &&
       get().tabs.length === 0
     ) {
-      const matchedPost = get().posts.find(
+      const exactMatch = get().posts.find(
         (p) => p.filePath === lastActiveFilePath
       );
+      const slugFallback =
+        !exactMatch &&
+        targetRoot &&
+        isPathInsideDir(lastActiveFilePath, targetRoot)
+          ? (() => {
+              const wantedSlug = getPostSlugFromPath(lastActiveFilePath);
+              const candidates = get().posts.filter((p) => p.slug === wantedSlug);
+              return candidates.length === 1 ? candidates[0] : undefined;
+            })()
+          : undefined;
+      const matchedPost = exactMatch ?? slugFallback;
       if (matchedPost) {
         await get().openPost(matchedPost);
       } else {
@@ -713,7 +803,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     void api.saveSetting("enableHexoTags", enableHexoTags);
   },
 
-  setPreviewSource: (previewSource) => set({ previewSource }),
+  setPreviewSource: (previewSource) => {
+    set({ previewSource });
+    if (previewSource === "live") {
+      const rootPath = get().activeSiteRoot;
+      if (rootPath && !get().hexoCliStatus.running) {
+        void hexoApi
+          .probeHexoServer(rootPath)
+          .then((status) => {
+            if (get().activeSiteRoot === rootPath) {
+              set({ hexoCliStatus: status });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  },
 
   recordRecentEntry: (entry) => {
     const trimmedPath = entry.path.trim();
@@ -740,9 +845,77 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setEditorPrefs: (patch) => {
-    const next = sanitizeEditorPrefs(patch, get().editorPrefs);
+    const prev = get().editorPrefs;
+    const enrichedPatch: Partial<EditorPreferences> = { ...patch };
+    if (patch.appThemeId) {
+      const resolved = resolveAppTheme(
+        patch.appThemeId,
+        patch.customThemes ?? prev.customThemes
+      );
+      if (resolved.mode === "dark" && !patch.lastDarkThemeId) {
+        enrichedPatch.lastDarkThemeId = resolved.id;
+      } else if (resolved.mode === "light" && !patch.lastLightThemeId) {
+        enrichedPatch.lastLightThemeId = resolved.id;
+      }
+    }
+    const next = sanitizeEditorPrefs(enrichedPatch, prev);
     set({ editorPrefs: next });
     void api.saveSetting("editorPrefs", next);
+  },
+
+  toggleThemeMode: () => {
+    const prefs = get().editorPrefs;
+    const currentTheme = resolveAppTheme(
+      prefs.appThemeId,
+      prefs.customThemes
+    );
+    const customThemes = prefs.customThemes;
+
+    if (currentTheme.mode === "light") {
+      let targetTheme = prefs.lastDarkThemeId
+        ? resolveAppTheme(prefs.lastDarkThemeId, customThemes)
+        : null;
+      if (!targetTheme || targetTheme.mode !== "dark") {
+        const pairedId =
+          currentTheme.id === "catppuccin-latte"
+            ? "catppuccin-mocha"
+            : "github-dark";
+        targetTheme = resolveAppTheme(pairedId, customThemes);
+      }
+      const isLightCodeTheme =
+        prefs.codeTheme === "github-light" ||
+        prefs.codeTheme === "atom-one-light";
+      get().setEditorPrefs({
+        appThemeId: targetTheme.id,
+        lastLightThemeId: currentTheme.id,
+        lastDarkThemeId: targetTheme.id,
+        codeTheme: isLightCodeTheme
+          ? targetTheme.recommendedCodeTheme
+          : prefs.codeTheme,
+      });
+    } else {
+      let targetTheme = prefs.lastLightThemeId
+        ? resolveAppTheme(prefs.lastLightThemeId, customThemes)
+        : null;
+      if (!targetTheme || targetTheme.mode !== "light") {
+        const pairedId =
+          currentTheme.id === "catppuccin-mocha"
+            ? "catppuccin-latte"
+            : DEFAULT_APP_THEME_ID;
+        targetTheme = resolveAppTheme(pairedId, customThemes);
+      }
+      const isDarkCodeTheme =
+        prefs.codeTheme === "github-dark" ||
+        prefs.codeTheme === "atom-one-dark";
+      get().setEditorPrefs({
+        appThemeId: targetTheme.id,
+        lastDarkThemeId: currentTheme.id,
+        lastLightThemeId: targetTheme.id,
+        codeTheme: isDarkCodeTheme
+          ? targetTheme.recommendedCodeTheme
+          : prefs.codeTheme,
+      });
+    }
   },
 
   resetEditorPrefs: () => {
@@ -775,6 +948,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().setEditorPrefs({
       customThemes: nextCustomThemes,
       appThemeId: nextThemeId,
+      ...(prefs.lastLightThemeId === id ? { lastLightThemeId: "" } : {}),
+      ...(prefs.lastDarkThemeId === id ? { lastDarkThemeId: "" } : {}),
     });
   },
 
@@ -1314,23 +1489,58 @@ export const useAppStore = create<AppState>((set, get) => ({
         allTags: res.allTags,
         allCategories: res.allCategories,
         isScanning: false,
-        tabs: state.tabs.map((t) =>
-          t.siteRoot === res.config.rootPath
-            ? {
-                ...t,
-                postAssetFolder: res.config.postAssetFolder,
-                sourceDir: res.config.sourceDir,
-              }
-            : t
-        ),
+        tabs: state.tabs.map((t) => {
+          if (t.siteRoot !== res.config.rootPath) return t;
+          const exact = t.filePath
+            ? res.posts.find((p) => p.filePath === t.filePath)
+            : undefined;
+          const moved =
+            !exact && t.filePath
+              ? (() => {
+                  const wantedSlug = getPostSlugFromPath(t.filePath);
+                  const matches = res.posts.filter((p) => p.slug === wantedSlug);
+                  return matches.length === 1 ? matches[0] : undefined;
+                })()
+              : undefined;
+          const relinked = exact ?? moved;
+          return {
+            ...t,
+            ...(moved
+              ? {
+                  filePath: moved.filePath,
+                  isDraft: moved.isDraft,
+                  modifiedMs: moved.modifiedMs,
+                  externalChange: null,
+                }
+              : relinked
+              ? { isDraft: relinked.isDraft }
+              : {}),
+            postAssetFolder: res.config.postAssetFolder,
+            sourceDir: res.config.sourceDir,
+          };
+        }),
       }));
       void api.saveSetting("sites", updatedSites);
       void api.saveSetting("recentEntries", updatedRecents);
+
+      if (res.config.engine !== "markdown" && !get().hexoCliStatus.running) {
+        void hexoApi
+          .probeHexoServer(res.config.rootPath)
+          .then((status) => {
+            if (get().activeSiteRoot === res.config.rootPath) {
+              set({ hexoCliStatus: status });
+            }
+          })
+          .catch(() => {});
+      }
 
       if (res.config.engine === "hugo") {
         const contentDir = `${res.config.rootPath}/${res.config.sourceDir || "content"}`;
         watchedSiteDirs = [contentDir];
         void api.watchPath(contentDir, true);
+      } else if (res.config.engine === "markdown") {
+        watchedSiteDirs = [res.config.rootPath];
+        void api.watchPath(res.config.rootPath, true);
       } else {
         const srcBase = `${res.config.rootPath}/${res.config.sourceDir}`;
         const postsDir = `${srcBase}/_posts`;
@@ -1552,7 +1762,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
   },
 
-  createNewPost: async ({ title, isDraft, tags, categories }) => {
+  createNewPost: async ({ title, slug, isDraft, tags, categories }) => {
     const rootPath = get().activeSiteRoot;
     const msg = getMessages(get().locale);
     if (!rootPath) return;
@@ -1560,6 +1770,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const created = await api.createHexoPost({
         rootPath,
         title: title.trim() || "Untitled",
+        slug: slug?.trim() || undefined,
         isDraft,
         tags,
         categories,
@@ -1600,6 +1811,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           content,
           title: nextTitle,
           isDirty: content !== tab.savedContent,
+          autoSyncedAt: null,
         };
       }),
     }));
@@ -1619,6 +1831,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!tab) return false;
       if (!tab.filePath) {
         return get().saveTabAs(tabId);
+      }
+      // Conflict lock: pause all silent auto-saves while external changes await user resolution
+      if (silent && tab.externalChange) {
+        return false;
       }
 
       const existing = inFlightSaves.get(tabId);
@@ -1656,6 +1872,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                     isDirty: t.content !== contentToSave,
                     modifiedMs,
                     externalChange: null,
+                    externalDiskContent: null,
+                    autoSyncedAt: null,
                   }
                 : t
             ),
@@ -1842,11 +2060,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (openTab) {
         void api.watchPath(updated.filePath, false);
       }
-      // For Hugo, toggling draft updates front-matter in-place at the same filePath.
-      const refreshedContent =
-        openTab && updated.filePath === post.filePath
-          ? await api.readDocument(updated.filePath).then((d) => d.content).catch(() => null)
-          : null;
+      const refreshedContent = openTab
+        ? await api.readDocument(updated.filePath).then((d) => d.content).catch(() => null)
+        : null;
+      if (openTab && get().activeTabId === openTab.id && updated.filePath !== post.filePath) {
+        void api.saveSetting("lastActiveFilePath", updated.filePath);
+      }
       set((state) => ({
         tabs: state.tabs.map((t) =>
           t.filePath === post.filePath
@@ -1937,6 +2156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const policy = get().editorPrefs.externalChangePolicy;
     let matchedOpenTab = false;
     const autoReloadTabIds: string[] = [];
+    const dirtyVerifyTargets: Array<{ tabId: string; filePath: string }> = [];
 
     if (policy === "ignore") {
       matchedOpenTab = get().tabs.some(
@@ -1948,11 +2168,20 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (!tab.filePath) return tab;
           if (normalizeFsPath(tab.filePath) === normalized) {
             matchedOpenTab = true;
-            if (policy === "auto" && !tab.isDirty) {
+            // Clean tabs (no local edits) always auto-refresh without prompting to reload
+            if (!tab.isDirty) {
               autoReloadTabIds.push(tab.id);
               return tab;
             }
-            return { ...tab, externalChange: event };
+            // Dirty tabs engage immediate conflict lock (pausing auto-save) and verify disk diff
+            if (event.kind !== "remove") {
+              dirtyVerifyTargets.push({ tabId: tab.id, filePath: tab.filePath });
+            }
+            return {
+              ...tab,
+              externalChange: event,
+              autoSyncedAt: null,
+            };
           }
           return tab;
         }),
@@ -1960,7 +2189,56 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     for (const tabId of autoReloadTabIds) {
-      void get().reloadTabFromDisk(tabId);
+      void get().reloadTabFromDisk(tabId, { notifyAutoSynced: true });
+    }
+
+    for (const target of dirtyVerifyTargets) {
+      void api
+        .readDocument(target.filePath)
+        .then((doc) => {
+          const msg = getMessages(get().locale);
+          set((state) => ({
+            tabs: state.tabs.map((t) => {
+              if (t.id !== target.tabId) return t;
+              // If local content matches disk content, clear false-positive conflict lock
+              if (doc.content === t.content) {
+                return {
+                  ...t,
+                  savedContent: doc.content,
+                  isDirty: false,
+                  modifiedMs: doc.modifiedMs,
+                  externalChange: null,
+                  externalDiskContent: null,
+                };
+              }
+              // If user reverted edits back to clean while reading disk, auto-sync cleanly
+              if (!t.isDirty) {
+                return {
+                  ...t,
+                  content: doc.content,
+                  savedContent: doc.content,
+                  title: deriveTabTitle(
+                    doc.filePath,
+                    doc.content,
+                    msg.tabs.untitled
+                  ),
+                  isDirty: false,
+                  modifiedMs: doc.modifiedMs,
+                  externalChange: null,
+                  externalDiskContent: null,
+                  autoSyncedAt: Date.now(),
+                };
+              }
+              return {
+                ...t,
+                externalDiskContent: doc.content,
+              };
+            }),
+          }));
+        })
+        .catch(() => {
+          // Keep conflict lock active if disk read fails
+        });
     }
 
     const activeRoot = get().activeSiteRoot;
@@ -1977,26 +2255,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  reloadTabFromDisk: async (tabId) => {
+  reloadTabFromDisk: async (tabId, options) => {
     const tab = get().tabs.find((t) => t.id === tabId);
     if (!tab?.filePath) return;
     const msg = getMessages(get().locale);
     try {
       const doc = await api.readDocument(tab.filePath);
       set((state) => ({
-        tabs: state.tabs.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                content: doc.content,
-                savedContent: doc.content,
-                title: deriveTabTitle(doc.filePath, doc.content, msg.tabs.untitled),
-                isDirty: false,
-                modifiedMs: doc.modifiedMs,
-                externalChange: null,
-              }
-            : t
-        ),
+        tabs: state.tabs.map((t) => {
+          if (t.id !== tabId) return t;
+          const changed = doc.content !== t.content;
+          return {
+            ...t,
+            content: doc.content,
+            savedContent: doc.content,
+            title: deriveTabTitle(doc.filePath, doc.content, msg.tabs.untitled),
+            isDirty: false,
+            modifiedMs: doc.modifiedMs,
+            externalChange: null,
+            externalDiskContent: null,
+            autoSyncedAt:
+              options?.notifyAutoSynced && changed ? Date.now() : null,
+          };
+        }),
       }));
       if (tab.siteRoot === get().activeSiteRoot) {
         void get().refreshActiveSite();
@@ -2009,8 +2290,132 @@ export const useAppStore = create<AppState>((set, get) => ({
   dismissExternalChange: (tabId) => {
     set((state) => ({
       tabs: state.tabs.map((t) =>
-        t.id === tabId ? { ...t, externalChange: null } : t
+        t.id === tabId
+          ? { ...t, externalChange: null, externalDiskContent: null }
+          : t
       ),
     }));
+  },
+
+  dismissAutoSyncNotice: (tabId) => {
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        t.id === tabId ? { ...t, autoSyncedAt: null } : t
+      ),
+    }));
+  },
+
+  forkTabConflictCopy: async (tabId) => {
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (!tab?.filePath) return null;
+    const locale = get().locale;
+    const msg = getMessages(locale);
+    const copyContent = tab.content;
+    const originalTitle = tab.title;
+
+    const knownPaths = new Set<string>();
+    for (const p of get().posts) {
+      knownPaths.add(normalizeFsPath(p.filePath));
+    }
+    for (const t of get().tabs) {
+      if (t.filePath) knownPaths.add(normalizeFsPath(t.filePath));
+    }
+
+    try {
+      const copyPath = await resolveConflictCopyPath(tab.filePath, knownPaths);
+      const copyModifiedMs = await api.writeDocument(copyPath, copyContent);
+
+      // Sync original tab cleanly to latest external disk content
+      await get().reloadTabFromDisk(tabId);
+
+      const activeSiteRoot = get().activeSiteRoot;
+      const cfg = get().siteConfig;
+      const isInsideActiveSite = Boolean(
+        activeSiteRoot && isPathInsideDir(copyPath, activeSiteRoot)
+      );
+      const isDraft = Boolean(
+        isInsideActiveSite &&
+          activeSiteRoot &&
+          (isPathInsideDir(
+            copyPath,
+            `${activeSiteRoot}/${cfg?.sourceDir ?? "source"}/_drafts`
+          ) ||
+            isPathInsideDir(copyPath, `${activeSiteRoot}/content/d`) ||
+            isPathInsideDir(copyPath, `${activeSiteRoot}/content/drafts`))
+      );
+      const baseCopyTitle = deriveTabTitle(
+        copyPath,
+        copyContent,
+        getFileName(copyPath)
+      );
+      const copySuffix = locale === "en-US" ? " (Copy)" : " (副本)";
+      const copyTitle =
+        baseCopyTitle === originalTitle && !baseCopyTitle.endsWith(copySuffix)
+          ? `${baseCopyTitle}${copySuffix}`
+          : baseCopyTitle;
+
+      const copyTab: EditorTab = {
+        id: makeId("tab"),
+        filePath: copyPath,
+        title: copyTitle,
+        content: copyContent,
+        savedContent: copyContent,
+        isDirty: false,
+        isDraft,
+        isStandalone: !isInsideActiveSite,
+        siteRoot: isInsideActiveSite ? activeSiteRoot : null,
+        postAssetFolder: isInsideActiveSite
+          ? (cfg?.postAssetFolder ?? false)
+          : false,
+        sourceDir: isInsideActiveSite ? (cfg?.sourceDir ?? "source") : "source",
+        modifiedMs: copyModifiedMs,
+        externalChange: null,
+        externalDiskContent: null,
+        autoSyncedAt: null,
+        cursorLine: tab.cursorLine,
+        cursorCol: tab.cursorCol,
+      };
+
+      openPostSeq++;
+      set((state) => {
+        const idx = state.tabs.findIndex((t) => t.id === tabId);
+        const nextTabs = [...state.tabs];
+        if (idx >= 0) {
+          nextTabs.splice(idx + 1, 0, copyTab);
+        } else {
+          nextTabs.push(copyTab);
+        }
+        return {
+          tabs: nextTabs,
+          activeTabId: copyTab.id,
+        };
+      });
+
+      void api.saveSetting("lastActiveFilePath", copyPath);
+      get().recordRecentEntry({
+        kind: "file",
+        path: copyPath,
+        title: copyTitle,
+      });
+      void api.watchPath(copyPath, false);
+      if (isInsideActiveSite) {
+        void get().refreshActiveSite();
+      }
+
+      const normCopy = copyPath.replace(/\\/g, "/");
+      const displayFile = /^index\.(md|markdown|mdx)$/i.test(
+        getFileName(normCopy)
+      )
+        ? `${getPostSlugFromPath(normCopy)}/${getFileName(normCopy)}`
+        : getFileName(normCopy);
+      get().pushToast(
+        formatMessage(msg.toast.conflictForked, { file: displayFile }),
+        "success"
+      );
+      return copyPath;
+    } catch (err) {
+      get().pushToast(String(err), "error");
+      return null;
+    }
   },
 }));

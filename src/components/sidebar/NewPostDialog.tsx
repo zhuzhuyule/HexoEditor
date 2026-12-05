@@ -19,14 +19,34 @@ interface NewPostDialogProps {
 }
 
 export function NewPostDialog({ open, onOpenChange }: NewPostDialogProps) {
-  const { locale, createNewPost, allCategories, allTags } = useAppStore();
+  const { locale, siteConfig, createNewPost, allCategories, allTags } = useAppStore();
   const msg = getMessages(locale);
+  const engine = siteConfig?.engine ?? "hexo";
 
   const [title, setTitle] = useState("");
+  const [slug, setSlug] = useState("");
   const [isDraft, setIsDraft] = useState(false);
   const [categoriesInput, setCategoriesInput] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const dialogTitle =
+    engine === "hugo"
+      ? msg.newPost.hugoTitle
+      : engine === "markdown"
+      ? msg.newPost.markdownTitle
+      : msg.newPost.title;
+
+  const postTypeLabel =
+    engine === "hugo" ? msg.newPost.hugoTypePost : msg.newPost.typePost;
+  const draftTypeLabel =
+    engine === "hugo"
+      ? siteConfig?.hasDraftsDir
+        ? msg.newPost.hugoTypeDraftSection
+        : msg.newPost.hugoTypeDraftFlag
+      : engine === "markdown"
+      ? msg.newPost.hugoTypeDraftFlag
+      : msg.newPost.typeDraft;
 
   const parseCommaList = (raw: string) =>
     raw
@@ -41,11 +61,13 @@ export function NewPostDialog({ open, onOpenChange }: NewPostDialogProps) {
     try {
       await createNewPost({
         title: title.trim(),
+        slug: slug.trim() || undefined,
         isDraft,
         categories: parseCommaList(categoriesInput),
         tags: parseCommaList(tagsInput),
       });
       setTitle("");
+      setSlug("");
       setCategoriesInput("");
       setTagsInput("");
       setIsDraft(false);
@@ -65,7 +87,7 @@ export function NewPostDialog({ open, onOpenChange }: NewPostDialogProps) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{msg.newPost.title}</DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
           <div className="space-y-1">
@@ -77,6 +99,18 @@ export function NewPostDialog({ open, onOpenChange }: NewPostDialogProps) {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={msg.newPost.postTitlePlaceholder}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-zinc-700">
+              {msg.newPost.slugLabel}
+            </label>
+            <Input
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              placeholder={msg.newPost.slugPlaceholder}
+              className="font-mono text-xs"
             />
           </div>
 
@@ -95,7 +129,7 @@ export function NewPostDialog({ open, onOpenChange }: NewPostDialogProps) {
                     : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
                 )}
               >
-                {msg.newPost.typePost}
+                {postTypeLabel}
               </button>
               <button
                 type="button"
@@ -107,7 +141,7 @@ export function NewPostDialog({ open, onOpenChange }: NewPostDialogProps) {
                     : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
                 )}
               >
-                {msg.newPost.typeDraft}
+                {draftTypeLabel}
               </button>
             </div>
           </div>

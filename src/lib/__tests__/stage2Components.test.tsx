@@ -551,7 +551,8 @@ describe("Stage 2 minimalist UI & workbench components", () => {
 
     expect(container.textContent).toContain("新建文章");
     expect(container.textContent).toContain("打开本地文件");
-    expect(container.textContent).toContain("添加 Hexo 站点");
+    expect(container.textContent).toContain("添加站点");
+    expect(container.textContent).toContain("支持 Hexo / Hugo 目录");
     expect(container.textContent).toContain("新建临时草稿");
     expect(container.textContent).toContain("My Hexo Blog");
     expect(container.textContent).toContain("/Users/demo/blog/source/_posts/hello.md");

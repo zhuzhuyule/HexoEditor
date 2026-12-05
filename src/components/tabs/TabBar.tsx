@@ -13,7 +13,9 @@ import {
   Hash,
   Image,
   Images,
+  Lock,
   Maximize2,
+  Moon,
   MoreHorizontal,
   PanelLeft,
   PenLine,
@@ -22,6 +24,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Trash2,
   Upload,
   X,
@@ -38,6 +41,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatMessage, getMessages } from "@/lib/i18n";
+import { resolveAppTheme } from "@/lib/theme/applyTheme";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 import type { ViewMode } from "@/types";
@@ -92,11 +96,16 @@ export function TabBar({
     setPreviewSource,
     hexoCliStatus,
     openQuickOpenTarget,
+    editorPrefs,
+    toggleThemeMode,
   } = useAppStore();
 
   const msg = getMessages(locale);
   const isEn = locale === "en-US";
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+  const isDarkTheme =
+    resolveAppTheme(editorPrefs.appThemeId, editorPrefs.customThemes).mode ===
+    "dark";
 
   const modes: {
     id: ViewMode;
@@ -122,6 +131,21 @@ export function TabBar({
   };
 
   const isLivePreview = previewSource === "live";
+  const isHugoSite = siteConfig?.engine === "hugo";
+  const livePreviewLabel = isHugoSite
+    ? isEn
+      ? "Live Preview (Hugo Server)"
+      : "真机预览 (Hugo Server)"
+    : msg.preview.sourceLive;
+  const siteRootLabel = isHugoSite
+    ? isEn
+      ? "Hugo Site Root"
+      : "Hugo 根目录"
+    : siteConfig?.engine === "markdown"
+    ? isEn
+      ? "Docs Folder"
+      : "文档目录"
+    : msg.quickOpen.siteRoot;
 
   return (
     <header
@@ -163,7 +187,11 @@ export function TabBar({
                     onRequestCloseTab(tab.id);
                   }
                 }}
-                title={tab.filePath || tab.title}
+                title={
+                  tab.isDirty && tab.externalChange
+                    ? `${tab.filePath || tab.title} — ${msg.tabs.conflictLockedTip}`
+                    : tab.filePath || tab.title
+                }
                 className={cn(
                   "group flex h-7 max-w-[190px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors cursor-pointer",
                   isActive
@@ -171,11 +199,18 @@ export function TabBar({
                     : "text-zinc-500 hover:bg-zinc-200/50 hover:text-zinc-800"
                 )}
               >
-                {tab.isDirty && (
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
-                    aria-label="unsaved"
+                {tab.isDirty && tab.externalChange ? (
+                  <Lock
+                    className="h-3 w-3 shrink-0 text-amber-600 [[data-theme-mode='dark']_&]:text-amber-400"
+                    aria-label="locked"
                   />
+                ) : (
+                  tab.isDirty && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                      aria-label="unsaved"
+                    />
+                  )
                 )}
                 <span className="truncate">{tab.title}</span>
                 <button
@@ -219,10 +254,10 @@ export function TabBar({
           variant="ghost"
           size="icon"
           title={
-            isLivePreview ? msg.preview.sourceMarkdown : msg.preview.sourceLive
+            isLivePreview ? msg.preview.sourceMarkdown : livePreviewLabel
           }
           aria-label={
-            isLivePreview ? msg.preview.sourceMarkdown : msg.preview.sourceLive
+            isLivePreview ? msg.preview.sourceMarkdown : livePreviewLabel
           }
           aria-pressed={isLivePreview}
           onClick={() => setPreviewSource(isLivePreview ? "markdown" : "live")}
@@ -297,6 +332,14 @@ export function TabBar({
               {showLineNumbers && (
                 <Check className="h-3.5 w-3.5 text-zinc-900" />
               )}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={toggleThemeMode}>
+              {isDarkTheme ? (
+                <Sun className="h-3.5 w-3.5 text-zinc-500" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-zinc-500" />
+              )}
+              <span>{msg.command.toggleThemeMode}</span>
             </DropdownMenuItem>
 
             <DropdownMenuSeparator />
@@ -387,7 +430,7 @@ export function TabBar({
               onSelect={() => void openQuickOpenTarget("site_root")}
             >
               <FolderTree className="h-3.5 w-3.5 text-zinc-500" />
-              <span>{msg.quickOpen.siteRoot}</span>
+              <span>{siteRootLabel}</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!quickOpenAvailability.localPreview}
@@ -411,6 +454,26 @@ export function TabBar({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {/* 1-Click Light / Dark Theme Switcher */}
+        <Button
+          variant="ghost"
+          size="icon"
+          data-testid="toggle-theme-mode-btn"
+          title={
+            isDarkTheme ? msg.tabs.toggleThemeLight : msg.tabs.toggleThemeDark
+          }
+          aria-label={
+            isDarkTheme ? msg.tabs.toggleThemeLight : msg.tabs.toggleThemeDark
+          }
+          onClick={toggleThemeMode}
+        >
+          {isDarkTheme ? (
+            <Sun className="h-3.5 w-3.5" />
+          ) : (
+            <Moon className="h-3.5 w-3.5" />
+          )}
+        </Button>
 
         {/* Settings Dialog Trigger (Cmd+,) */}
         <Button

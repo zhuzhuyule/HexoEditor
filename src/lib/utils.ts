@@ -57,6 +57,23 @@ export function getFileStem(filePath: string): string {
   return name.replace(/\.[^.]+$/, "");
 }
 
+/**
+ * Extracts the logical post slug from a file path, returning the parent bundle
+ * directory name when the file is a Page Bundle (`<slug>/index.md`).
+ */
+export function getPostSlugFromPath(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const parts = normalized.split("/");
+  const fileName = parts[parts.length - 1] || "";
+  if (/^index\.(md|markdown|mdx)$/i.test(fileName) && parts.length >= 2) {
+    const parentName = parts[parts.length - 2];
+    if (parentName && !/^(content|posts|post|d|drafts|_drafts|source|_posts)$/i.test(parentName)) {
+      return parentName;
+    }
+  }
+  return getFileStem(filePath);
+}
+
 export function sanitizeSlugClient(raw: string): string {
   return raw
     .trim()

@@ -23,6 +23,10 @@ pub struct HexoSiteConfig {
     pub has_posts_dir: bool,
     pub has_drafts_dir: bool,
     pub has_scaffold_post: bool,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub deploy_strategy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

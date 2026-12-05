@@ -41,7 +41,7 @@ describe("App workspace smoke test", () => {
     });
 
     expect(container.textContent).toContain("HexoEditor");
-    expect(container.textContent).toContain("添加 Hexo 站点");
+    expect(container.textContent).toContain("添加站点");
 
     // Open a scratch tab and verify FrontMatter bar, editor, and preview mount cleanly
     await act(async () => {

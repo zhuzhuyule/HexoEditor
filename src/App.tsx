@@ -23,6 +23,7 @@ import {
   ListTree,
   Maximize2,
   Minimize2,
+  Moon,
   Palette,
   PanelLeft,
   PenLine,
@@ -37,6 +38,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Sun,
   Terminal,
   Trash2,
   Upload,
@@ -241,6 +243,7 @@ export function App() {
     openQuickOpenTarget,
     editorPrefs,
     setEditorPrefs,
+    toggleThemeMode,
     resetEditorPrefs,
     imageBed,
     setImageBed,
@@ -782,9 +785,15 @@ export function App() {
     };
   }, [triggerShortcutCloseActiveTab]);
 
-  // Debounced auto-save when enabled
+  // Debounced auto-save when enabled (paused while tab is conflict-locked)
   useEffect(() => {
-    if (!autoSave || !activeTab || !activeTab.isDirty || !activeTab.filePath) {
+    if (
+      !autoSave ||
+      !activeTab ||
+      !activeTab.isDirty ||
+      !activeTab.filePath ||
+      Boolean(activeTab.externalChange)
+    ) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -804,16 +813,17 @@ export function App() {
     activeTab?.content,
     activeTab?.isDirty,
     activeTab?.filePath,
+    activeTab?.externalChange,
     saveTab,
   ]);
 
-  // Immediately flush pending auto-save on window blur
+  // Immediately flush pending auto-save on window blur (skipped when conflict-locked)
   useEffect(() => {
     const handleWindowBlur = () => {
       const state = useAppStore.getState();
       if (!state.autoSave || !state.activeTabId) return;
       const tab = state.tabs.find((t) => t.id === state.activeTabId);
-      if (!tab || !tab.isDirty || !tab.filePath) return;
+      if (!tab || !tab.isDirty || !tab.filePath || tab.externalChange) return;
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
@@ -824,7 +834,7 @@ export function App() {
     return () => window.removeEventListener("blur", handleWindowBlur);
   }, []);
 
-  // Re-measure CodeMirror layout on viewMode changes & prevent hidden edits in read mode
+  // Re-measure CodeMirror layout on viewMode / loading changes & prevent hidden edits in read mode
   useEffect(() => {
     const view = editorRef.current?.getView();
     if (!view) return;
@@ -832,10 +842,10 @@ export function App() {
       if (view.hasFocus) {
         view.contentDOM.blur();
       }
-    } else {
+    } else if (!activeTab?.isLoading) {
       view.requestMeasure();
     }
-  }, [viewMode]);
+  }, [viewMode, activeTab?.id, activeTab?.isLoading]);
 
   // Global keyboard shortcuts (capture phase ensures Cmd/Ctrl+K and Cmd/Ctrl+, work inside CodeMirror)
   useEffect(() => {
@@ -1380,6 +1390,11 @@ export function App() {
     async (action: HexoCliAction) => {
       if (action === "server") {
         pendingAutoOpenServerRef.current = true;
+        const curView = useAppStore.getState().viewMode;
+        if (curView === "write" || curView === "focus") {
+          setViewMode("split");
+        }
+        setPreviewSource("live");
       }
       await runHexoAction(action);
       if (action === "server") {
@@ -1389,7 +1404,7 @@ export function App() {
         }
       }
     },
-    [runHexoAction]
+    [runHexoAction, setPreviewSource, setViewMode]
   );
 
   useEffect(() => {
@@ -1619,7 +1634,7 @@ export function App() {
         id: "doc:add-site",
         label: msg.sidebar.addSite,
         group: msg.command.groupDocument,
-        keywords: ["site", "hexo", "blog", "folder"],
+        keywords: ["site", "hexo", "hugo", "markdown", "blog", "folder"],
         icon: <FolderPlus className="h-3.5 w-3.5" />,
         onSelect: () => {
           void api.pickDirectory(msg.sidebar.addSite).then((dir) => {
@@ -1875,6 +1890,30 @@ export function App() {
         keywords: ["font", "size", "large", "ui", "scale"],
         icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
         onSelect: () => setEditorPrefs({ uiFontSize: "lg" }),
+      },
+      {
+        id: "view:toggle-theme-mode",
+        label: msg.command.toggleThemeMode,
+        group: msg.command.groupView,
+        keywords: [
+          "theme",
+          "dark",
+          "light",
+          "mode",
+          "color",
+          "深色",
+          "浅色",
+          "暗色",
+          "夜间",
+        ],
+        icon:
+          resolveAppTheme(editorPrefs.appThemeId, editorPrefs.customThemes)
+            .mode === "dark" ? (
+            <Sun className="h-3.5 w-3.5" />
+          ) : (
+            <Moon className="h-3.5 w-3.5" />
+          ),
+        onSelect: toggleThemeMode,
       },
       ...[...BUILTIN_APP_THEMES, ...(editorPrefs.customThemes ?? [])].map(
         (theme) => ({
@@ -2244,6 +2283,7 @@ export function App() {
             }
             onOpenExternal={(url) => void handleOpenExternalUrl(url)}
             locale={locale}
+            engine={siteConfig?.engine}
           />
         </div>
       );
@@ -2663,6 +2703,7 @@ export function App() {
                   disabled={!activeSiteRoot}
                   locale={locale}
                   engine={siteConfig?.engine}
+                  deployStrategy={siteConfig?.deployStrategy}
                   activeTab={activeTab}
                   syncScroll={syncScroll}
                   onToggleSyncScroll={() => setSyncScroll(!syncScroll)}

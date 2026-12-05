@@ -43,7 +43,53 @@ import { extractMarkdownToc } from "@/lib/markdown/toc";
 import * as api from "@/lib/tauri/api";
 import { cn, formatShortDate } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
-import type { PostSummary } from "@/types";
+import type { PostSummary, SiteEngine } from "@/types";
+
+function extractPostSectionBadge(
+  relativePath: string,
+  engine?: SiteEngine
+): string | null {
+  const norm = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (engine === "hugo") {
+    const withoutContent = norm.startsWith("content/")
+      ? norm.slice("content/".length)
+      : norm;
+    const parts = withoutContent.split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    const section = parts[0]!;
+    const isDefaultPosts = /^posts?$/i.test(section);
+    const isBundleLeaf = /^index\.(md|markdown|mdx)$/i.test(
+      parts[parts.length - 1] || ""
+    );
+    const dirSegments = isBundleLeaf
+      ? parts.slice(0, -2)
+      : parts.slice(0, -1);
+    if (dirSegments.length === 0) return null;
+    if (isDefaultPosts && dirSegments.length === 1) return null;
+    return dirSegments.join("/");
+  }
+  if (engine === "markdown") {
+    const parts = norm.split("/").filter(Boolean);
+    if (parts.length <= 1) return null;
+    const isBundleLeaf = /^index\.(md|markdown|mdx)$/i.test(
+      parts[parts.length - 1] || ""
+    );
+    const dirSegments = isBundleLeaf ? parts.slice(0, -2) : parts.slice(0, -1);
+    return dirSegments.length > 0 ? dirSegments.join("/") : null;
+  }
+  return null;
+}
+
+function formatCompactHost(rawUrl?: string | null): string | null {
+  if (!rawUrl?.trim()) return null;
+  try {
+    const u = new URL(rawUrl.trim());
+    const cleanPath = u.pathname.replace(/\/+$/, "");
+    return `${u.host}${cleanPath}`;
+  } catch {
+    return rawUrl.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "") || null;
+  }
+}
 
 interface SidebarProps {
   onRequestNewPost: () => void;
@@ -177,7 +223,14 @@ export function Sidebar({
           <DropdownMenuContent className="w-60" align="start">
             {sites.length > 0 && (
               <>
-                <DropdownMenuLabel>{msg.sidebar.sitesLabel}</DropdownMenuLabel>
+                <DropdownMenuLabel>
+                  {siteConfig?.engine === "hugo" ||
+                  sites.some((s) => s.engine === "hugo" || s.engine === "markdown")
+                    ? isEn
+                      ? "Workspaces & Sites"
+                      : "博客与文档站点"
+                    : msg.sidebar.sitesLabel}
+                </DropdownMenuLabel>
                 {sites.map((site) => (
                   <DropdownMenuItem
                     key={site.rootPath}
@@ -193,7 +246,11 @@ export function Sidebar({
                           variant="outline"
                           className="px-1 py-0 text-[10px] font-normal text-zinc-500"
                         >
-                          {site.engine === "hugo" ? "Hugo" : "Hexo"}
+                          {site.engine === "hugo"
+                            ? "Hugo"
+                            : site.engine === "markdown"
+                            ? "Docs"
+                            : "Hexo"}
                         </Badge>
                       </div>
                       <div className="truncate text-[10px] text-zinc-400">
@@ -246,6 +303,21 @@ export function Sidebar({
           </Button>
         )}
       </div>
+
+      {/* Compact Site Metadata Strip (Domain & Theme) */}
+      {siteConfig &&
+        (formatCompactHost(siteConfig.url) || siteConfig.theme) && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200/60 bg-zinc-50/45 px-3 py-1 text-[10.5px] text-zinc-400">
+            <span className="min-w-0 truncate font-mono">
+              {formatCompactHost(siteConfig.url) || siteConfig.sourceDir}
+            </span>
+            {siteConfig.theme && (
+              <span className="shrink-0 rounded bg-zinc-200/60 px-1.5 py-0 text-[10px] text-zinc-500">
+                {siteConfig.theme}
+              </span>
+            )}
+          </div>
+        )}
 
       {/* Posts / Outline Switcher */}
       <div className="border-b border-zinc-200/70 px-2.5 py-1.5 shrink-0">
@@ -613,6 +685,20 @@ export function Sidebar({
                             {msg.sidebar.draftBadge}
                           </Badge>
                         )}
+                        {(() => {
+                          const sec = extractPostSectionBadge(
+                            post.relativePath,
+                            siteConfig?.engine
+                          );
+                          return sec ? (
+                            <span
+                              className="rounded bg-zinc-200/65 px-1 py-0 font-mono text-[10px] text-zinc-500"
+                              title={post.relativePath}
+                            >
+                              {sec}
+                            </span>
+                          ) : null;
+                        })()}
                         <span className="shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums">
                           {formatShortDate(post.date)}
                         </span>
@@ -643,7 +729,11 @@ export function Sidebar({
               variant="subtle"
               className="px-1 py-0 text-[10px] font-medium text-zinc-500"
             >
-              {siteConfig.engine === "hugo" ? "Hugo" : "Hexo"}
+              {siteConfig.engine === "hugo"
+                ? "Hugo"
+                : siteConfig.engine === "markdown"
+                ? "Docs"
+                : "Hexo"}
             </Badge>
           )}
           <span className="truncate">

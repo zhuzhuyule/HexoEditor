@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import * as api from "@/lib/tauri/api";
-import type { Locale } from "@/types";
+import type { Locale, SiteEngine } from "@/types";
 
 export interface LiveSitePreviewProps {
   serverUrl: string | null;
@@ -21,12 +21,15 @@ export interface LiveSitePreviewProps {
   onStartServer?: () => void;
   onOpenExternal?: (url: string) => void;
   locale: Locale;
+  engine?: SiteEngine;
 }
 
 const COPY = {
   "zh-CN": {
     idleTitle: "Hexo 本地真机预览未启动",
+    hugoIdleTitle: "Hugo 本地真机预览未启动",
     idleDesc: "启动本地 hexo server 后，可在此直接预览主题渲染后的真实站点页面。",
+    hugoIdleDesc: "启动本地 hugo server -D（或自动连接本机 :1313 服务）后，可在此实时调试主题页面与草稿。",
     startServer: "启动本地预览服务",
     homeTitle: "站点首页",
     currentPostTitle: "跳转到当前文章",
@@ -34,17 +37,21 @@ const COPY = {
     openExternalTitle: "在浏览器中打开",
     addressPlaceholder: "输入地址或站内路径，回车跳转...",
     iframeTitle: "Hexo 本地实时预览",
+    hugoIframeTitle: "Hugo 本地实时预览",
   },
   "en-US": {
     idleTitle: "Hexo Local Server Not Running",
+    hugoIdleTitle: "Hugo Local Server Not Running",
     idleDesc: "Start the local hexo server to preview the full theme-rendered site live.",
-    startServer: "Start Hexo Server",
+    hugoIdleDesc: "Start local hugo server -D (or attach to port 1313) to debug the live theme-rendered site.",
+    startServer: "Start Preview Server",
     homeTitle: "Site Home",
     currentPostTitle: "Jump to current post",
     refreshTitle: "Refresh",
     openExternalTitle: "Open in Browser",
     addressPlaceholder: "Enter URL or site path and press Enter...",
     iframeTitle: "Hexo Live Site Preview",
+    hugoIframeTitle: "Hugo Live Site Preview",
   },
 } as const;
 
@@ -103,8 +110,10 @@ export function LiveSitePreview({
   onStartServer,
   onOpenExternal,
   locale,
+  engine = "hexo",
 }: LiveSitePreviewProps) {
   const copy = locale === "en-US" ? COPY["en-US"] : COPY["zh-CN"];
+  const isHugo = engine === "hugo";
 
   const normalizedBaseUrl = useMemo(() => {
     if (!serverUrl) return null;
@@ -166,8 +175,12 @@ export function LiveSitePreview({
           <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-600">
             <Globe className="h-5 w-5" />
           </div>
-          <h3 className="text-sm font-semibold text-zinc-900">{copy.idleTitle}</h3>
-          <p className="text-xs leading-relaxed text-zinc-500">{copy.idleDesc}</p>
+          <h3 className="text-sm font-semibold text-zinc-900">
+            {isHugo ? copy.hugoIdleTitle : copy.idleTitle}
+          </h3>
+          <p className="text-xs leading-relaxed text-zinc-500">
+            {isHugo ? copy.hugoIdleDesc : copy.idleDesc}
+          </p>
           {onStartServer && (
             <Button
               type="button"
@@ -295,7 +308,7 @@ export function LiveSitePreview({
         <iframe
           key={`${effectiveUrl}#${reloadNonce}`}
           src={effectiveUrl}
-          title={copy.iframeTitle}
+          title={isHugo ? copy.hugoIframeTitle : copy.iframeTitle}
           onLoad={() => setIsFrameLoading(false)}
           onError={() => setIsFrameLoading(false)}
           className="h-full w-full border-0 bg-white"

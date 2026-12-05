@@ -72,6 +72,7 @@ export interface HexoTerminalDrawerProps {
   disabled?: boolean;
   locale?: Locale;
   engine?: SiteEngine;
+  deployStrategy?: string | null;
   activeTab?: EditorTab | null;
   syncScroll?: boolean;
   onToggleSyncScroll?: () => void;
@@ -154,6 +155,7 @@ export function HexoTerminalDrawer({
   disabled = false,
   locale = "zh-CN",
   engine = "hexo",
+  deployStrategy = null,
   activeTab = null,
   syncScroll,
   onToggleSyncScroll,
@@ -167,6 +169,7 @@ export function HexoTerminalDrawer({
   const logListRef = useRef<HTMLDivElement | null>(null);
   const isEn = locale === "en-US";
   const isHugo = engine === "hugo";
+  const isMarkdown = engine === "markdown";
   const msg = getMessages(locale);
 
   const stats = useMemo(
@@ -182,7 +185,7 @@ export function HexoTerminalDrawer({
   }, [open, logs.length]);
 
   const isBusy = status.running && !status.serverRunning;
-  const actionDisabled = disabled || status.running;
+  const actionDisabled = disabled || status.running || isMarkdown;
   const hasTerminalError =
     logs.some((l) => l.stream === "stderr") ||
     (status.exitCode !== null &&
@@ -215,11 +218,40 @@ export function HexoTerminalDrawer({
     if (status.message) {
       return localizeIdleStatusMessage(status.message, isEn);
     }
+    if (isMarkdown) {
+      return isEn ? "Docs Workspace" : "文档目录工作区";
+    }
     if (isHugo) {
       return isEn ? "Hugo Console" : "Hugo 终端";
     }
     return isEn ? "Hexo Console" : "Hexo 终端";
   })();
+
+  const hugoDeployActionLabel =
+    deployStrategy === "script"
+      ? isEn
+        ? "Run ./deploy.sh"
+        : "执行脚本 (./deploy.sh)"
+      : deployStrategy === "git_ci"
+      ? isEn
+        ? "Build & Verify (Git CI)"
+        : "构建预检 (hugo --minify)"
+      : isEn
+      ? "Build & Deploy"
+      : "构建并部署";
+
+  const hugoMenuDeployLabel =
+    deployStrategy === "script"
+      ? isEn
+        ? "Deploy (./deploy.sh)"
+        : "执行部署脚本 (./deploy.sh)"
+      : deployStrategy === "git_ci"
+      ? isEn
+        ? "Preflight Check (Git CI)"
+        : "检查待发布状态 (Git CI)"
+      : isEn
+      ? "Deploy (hugo deploy)"
+      : "部署 (hugo deploy)";
 
   const labels = {
     startServer: isHugo
@@ -241,16 +273,12 @@ export function HexoTerminalDrawer({
       ? "Generate (g)"
       : "生成 (g)",
     generateDeploy: isHugo
-      ? isEn
-        ? "Build & Deploy"
-        : "构建并部署"
+      ? hugoDeployActionLabel
       : isEn
       ? "Deploy All (g -d)"
       : "一键部署 (g -d)",
     deploy: isHugo
-      ? isEn
-        ? "Deploy (hugo deploy)"
-        : "部署 (hugo deploy)"
+      ? hugoMenuDeployLabel
       : isEn
       ? "Deploy (d)"
       : "部署 (d)",

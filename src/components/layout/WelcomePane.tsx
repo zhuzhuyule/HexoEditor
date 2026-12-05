@@ -109,7 +109,7 @@ export function WelcomePane({
     {
       id: "new-post",
       label: msg.sidebar.newPost,
-      hint: isEn ? "Create a Hexo post" : "创建新文章",
+      hint: isEn ? "Create a blog post" : "创建新文章",
       icon: FilePlus2,
       onClick: handleNewPost,
     },
@@ -123,7 +123,7 @@ export function WelcomePane({
     {
       id: "add-site",
       label: msg.welcome.addSite,
-      hint: isEn ? "Connect a Hexo blog" : "接入本地博客目录",
+      hint: isEn ? "Hexo / Hugo / Docs" : "支持 Hexo / Hugo 目录",
       icon: FolderPlus,
       onClick: () => void handleAddSite(),
     },

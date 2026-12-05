@@ -157,11 +157,15 @@ export async function writeDocument(filePath: string, content: string): Promise<
 export async function createHexoPost(params: {
   rootPath: string;
   title: string;
+  slug?: string;
   isDraft: boolean;
   tags: string[];
   categories: string[];
 }): Promise<PostSummary> {
-  return invoke<PostSummary>("create_hexo_post", params);
+  return invoke<PostSummary>("create_hexo_post", {
+    ...params,
+    slug: params.slug?.trim() || null,
+  });
 }
 
 export async function togglePostDraft(

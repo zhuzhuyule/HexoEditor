@@ -99,6 +99,11 @@ export async function getHexoCliStatus(): Promise<HexoCliStatus> {
   return invoke<HexoCliStatus>("get_hexo_cli_status");
 }
 
+export async function probeHexoServer(siteRoot: string): Promise<HexoCliStatus> {
+  if (!isTauriRuntime()) return { ...DEFAULT_CLI_STATUS };
+  return invoke<HexoCliStatus>("probe_hexo_server", { siteRoot });
+}
+
 export async function loadSiteThemeCss(rootPath: string): Promise<ThemeCssResult> {
   return invoke<ThemeCssResult>("load_site_theme_css", { rootPath });
 }

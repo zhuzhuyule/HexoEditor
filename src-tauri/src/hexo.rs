@@ -18,6 +18,7 @@ use crate::watcher::normalize_path;
 pub enum SiteEngine {
     Hexo,
     Hugo,
+    Markdown,
 }
 
 impl SiteEngine {
@@ -25,9 +26,22 @@ impl SiteEngine {
         match self {
             Self::Hexo => "hexo",
             Self::Hugo => "hugo",
+            Self::Markdown => "markdown",
         }
     }
 }
+
+const HUGO_TAXONOMY_DIRS: &[&str] = &["categories", "tags", "series", "authors"];
+const HUGO_DRAFT_SECTIONS: &[&str] = &["d", "drafts", "_drafts"];
+const IGNORED_MARKDOWN_SCAN_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "public",
+    "resources",
+    "themes",
+    "vendor",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrontMatterFormat {
@@ -42,6 +56,7 @@ pub(crate) struct HugoRawConfig {
     pub language_code: Option<String>,
     pub theme: Option<String>,
     pub publish_dir: Option<String>,
+    pub has_deployment: bool,
 }
 
 const HUGO_CONFIG_LAYERS: &[&str] = &[
@@ -94,24 +109,21 @@ pub(crate) fn is_hugo_page_bundle(path: &Path) -> bool {
         }
         current = dir.parent();
     }
-    // Fallback heuristic if site config is absent in synthetic paths: .../content/posts/<slug>/index.md
-    if let Some(section_dir) = bundle_dir.parent() {
-        let section_name = section_dir
+    // Fallback heuristic if site config is absent in synthetic paths: .../content/<section>/<slug>/index.md
+    let mut anc = bundle_dir.parent();
+    for _ in 0..4 {
+        let Some(dir) = anc else {
+            break;
+        };
+        if dir
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if section_name.eq_ignore_ascii_case("posts") || section_name.eq_ignore_ascii_case("post") {
-            if let Some(content_dir) = section_dir.parent() {
-                if content_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.eq_ignore_ascii_case("content"))
-                    .unwrap_or(false)
-                {
-                    return true;
-                }
-            }
+            .map(|n| n.eq_ignore_ascii_case("content"))
+            .unwrap_or(false)
+        {
+            return true;
         }
+        anc = dir.parent();
     }
     false
 }
@@ -366,6 +378,9 @@ pub(crate) fn read_hugo_config_values(root: &Path) -> HugoRawConfig {
             {
                 cfg.publish_dir = Some(v);
             }
+            if table.get("deployment").is_some() {
+                cfg.has_deployment = true;
+            }
         } else {
             let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) else {
                 continue;
@@ -399,10 +414,34 @@ pub(crate) fn read_hugo_config_values(root: &Path) -> HugoRawConfig {
             if let Some(v) = get_ci(&["publishDir", "publishdir"]) {
                 cfg.publish_dir = Some(v);
             }
+            if map.get(Value::String("deployment".into())).is_some() {
+                cfg.has_deployment = true;
+            }
         }
     }
 
+    if ["config/_default/deployment.toml", "config/_default/deployment.yaml", "config/_default/deployment.yml"]
+        .iter()
+        .any(|rel| root.join(rel).is_file())
+    {
+        cfg.has_deployment = true;
+    }
+
     cfg
+}
+
+pub(crate) fn detect_hugo_deploy_strategy(root: &Path, raw_cfg: &HugoRawConfig) -> &'static str {
+    if root.join("deploy.sh").is_file() {
+        "script"
+    } else if raw_cfg.has_deployment {
+        "hugo_deploy"
+    } else if root.join(".git").exists() {
+        "git_ci"
+    } else if root.join("wrangler.toml").is_file() {
+        "wrangler"
+    } else {
+        "build_only"
+    }
 }
 
 fn resolve_hugo_posts_dir(root: &Path) -> Option<PathBuf> {
@@ -417,15 +456,155 @@ fn resolve_hugo_posts_dir(root: &Path) -> Option<PathBuf> {
     None
 }
 
+fn resolve_hugo_draft_section_dir(root: &Path) -> Option<PathBuf> {
+    let content = root.join("content");
+    for name in HUGO_DRAFT_SECTIONS {
+        let candidate = content.join(name);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+        .unwrap_or(false)
+}
+
+fn is_ignored_scan_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || IGNORED_MARKDOWN_SCAN_DIRS
+            .iter()
+            .any(|ignored| name.eq_ignore_ascii_case(ignored))
+}
+
+fn has_markdown_files_in_dir(root: &Path) -> bool {
+    WalkDir::new(root)
+        .max_depth(3)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    return !is_ignored_scan_dir(name);
+                }
+            }
+            true
+        })
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_type().is_file() && is_markdown_file(entry.path()))
+}
+
+fn read_hexo_source_dir_name(root: &Path) -> String {
+    let config_path = root.join("_config.yml");
+    if let Ok(raw) = fs::read_to_string(&config_path) {
+        if let Ok(Value::Mapping(map)) = serde_yaml::from_str::<Value>(&raw) {
+            if let Some(v) = map
+                .get(Value::String("source_dir".into()))
+                .and_then(yaml_value_to_string)
+            {
+                return v;
+            }
+        }
+    }
+    "source".to_string()
+}
+
+pub(crate) fn resolve_site_root_candidate(input: &Path) -> PathBuf {
+    if detect_site_engine(input).is_some() || input.join("source").join("_posts").is_dir() {
+        return input.to_path_buf();
+    }
+
+    let norm_input = normalize_path(input);
+    let mut current = input.parent();
+    for _ in 0..4 {
+        let Some(anc) = current else {
+            break;
+        };
+        let norm_anc = normalize_path(anc);
+        match detect_site_engine(anc) {
+            Some(SiteEngine::Hugo) => {
+                let allowed = ["content", "archetypes", "static"];
+                if allowed
+                    .iter()
+                    .any(|sub| norm_input.starts_with(norm_anc.join(sub)))
+                {
+                    return anc.to_path_buf();
+                }
+            }
+            Some(SiteEngine::Hexo) => {
+                let source_dir = read_hexo_source_dir_name(anc);
+                if norm_input.starts_with(norm_anc.join(&source_dir))
+                    || norm_input.starts_with(norm_anc.join("scaffolds"))
+                {
+                    return anc.to_path_buf();
+                }
+            }
+            Some(SiteEngine::Markdown) | None => {
+                if anc.join("source").join("_posts").is_dir()
+                    && norm_input.starts_with(norm_anc.join("source"))
+                {
+                    return anc.to_path_buf();
+                }
+            }
+        }
+        current = anc.parent();
+    }
+
+    // If input has no top-level Markdown files and wraps a single Hexo/Hugo child repo (e.g. ~/blog -> ~/blog/my-blog)
+    let has_top_md = fs::read_dir(input)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|e| e.path().is_file() && is_markdown_file(&e.path()));
+    if !has_top_md {
+        if let Ok(entries) = fs::read_dir(input) {
+            let mut site_children: Vec<PathBuf> = Vec::new();
+            for entry in entries.filter_map(Result::ok) {
+                let child = entry.path();
+                if !child.is_dir() {
+                    continue;
+                }
+                let hidden = child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with('.'))
+                    .unwrap_or(false);
+                if hidden {
+                    continue;
+                }
+                if detect_site_engine(&child).is_some()
+                    || child.join("source").join("_posts").is_dir()
+                {
+                    site_children.push(child);
+                }
+            }
+            if site_children.len() == 1 {
+                return site_children.remove(0);
+            }
+        }
+    }
+
+    input.to_path_buf()
+}
+
 fn inspect_hugo_site(root: &Path) -> AppResult<HexoSiteConfig> {
     let raw_cfg = read_hugo_config_values(root);
+    let deploy_strategy = detect_hugo_deploy_strategy(root, &raw_cfg).to_string();
     let fallback_title = root
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Hugo Site")
         .to_string();
     let title = raw_cfg.title.unwrap_or(fallback_title);
-    let has_posts_dir = resolve_hugo_posts_dir(root).is_some();
+    let has_posts_dir = resolve_hugo_posts_dir(root).is_some() || root.join("content").is_dir();
+    let has_drafts_dir = resolve_hugo_draft_section_dir(root).is_some();
     let has_scaffold_post = root.join("archetypes").join("posts.md").is_file()
         || root.join("archetypes").join("post.md").is_file()
         || root.join("archetypes").join("default.md").is_file();
@@ -444,8 +623,38 @@ fn inspect_hugo_site(root: &Path) -> AppResult<HexoSiteConfig> {
         post_asset_folder: true,
         default_layout: "post".to_string(),
         has_posts_dir,
-        has_drafts_dir: false,
+        has_drafts_dir,
         has_scaffold_post,
+        theme: raw_cfg.theme,
+        deploy_strategy: Some(deploy_strategy),
+    })
+}
+
+fn inspect_markdown_dir(root: &Path) -> AppResult<HexoSiteConfig> {
+    let title = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Markdown Docs")
+        .to_string();
+
+    Ok(HexoSiteConfig {
+        engine: SiteEngine::Markdown.as_str().to_string(),
+        root_path: root.to_string_lossy().to_string(),
+        title,
+        subtitle: None,
+        author: None,
+        language: None,
+        url: None,
+        root: "/".to_string(),
+        permalink: ":title/".to_string(),
+        source_dir: ".".to_string(),
+        post_asset_folder: false,
+        default_layout: "doc".to_string(),
+        has_posts_dir: true,
+        has_drafts_dir: false,
+        has_scaffold_post: false,
+        theme: None,
+        deploy_strategy: None,
     })
 }
 
@@ -479,19 +688,24 @@ fn extract_excerpt(body: &str) -> String {
 }
 
 pub fn inspect_hexo_site(root_path: &str) -> AppResult<HexoSiteConfig> {
-    let root = PathBuf::from(root_path);
-    if !root.is_dir() {
+    let raw_root = PathBuf::from(root_path);
+    if !raw_root.is_dir() {
         return Err(AppError::NotFound(format!(
             "Site directory does not exist: {}",
             root_path
         )));
     }
 
+    let root = resolve_site_root_candidate(&raw_root);
+
     match detect_site_engine(&root) {
         Some(SiteEngine::Hugo) => return inspect_hugo_site(&root),
         Some(SiteEngine::Hexo) => {}
-        None => {
+        Some(SiteEngine::Markdown) | None => {
             if !root.join("source").join("_posts").is_dir() {
+                if has_markdown_files_in_dir(&root) {
+                    return inspect_markdown_dir(&root);
+                }
                 return Err(AppError::InvalidPath(format!(
                     "Not a valid Hexo or Hugo site (missing _config.yml or hugo.toml/config.toml): {}",
                     root_path
@@ -515,6 +729,7 @@ pub fn inspect_hexo_site(root_path: &str) -> AppResult<HexoSiteConfig> {
     let mut source_dir = "source".to_string();
     let mut post_asset_folder = false;
     let mut default_layout = "post".to_string();
+    let mut theme = None;
 
     if config_path.is_file() {
         let raw = fs::read_to_string(&config_path)?;
@@ -534,6 +749,9 @@ pub fn inspect_hexo_site(root_path: &str) -> AppResult<HexoSiteConfig> {
                 .and_then(yaml_value_to_string);
             url = map
                 .get(Value::String("url".into()))
+                .and_then(yaml_value_to_string);
+            theme = map
+                .get(Value::String("theme".into()))
                 .and_then(yaml_value_to_string);
             if let Some(v) = map
                 .get(Value::String("root".into()))
@@ -589,6 +807,8 @@ pub fn inspect_hexo_site(root_path: &str) -> AppResult<HexoSiteConfig> {
         has_posts_dir,
         has_drafts_dir,
         has_scaffold_post,
+        theme,
+        deploy_strategy: Some("hexo_deploy".to_string()),
     })
 }
 
@@ -808,29 +1028,98 @@ fn parse_post_file(
     })
 }
 
-fn scan_hugo_posts(root: &Path) -> Vec<PostSummary> {
-    let Some(posts_dir) = resolve_hugo_posts_dir(root) else {
-        return Vec::new();
-    };
+fn extract_first_h1_heading(body: &str) -> Option<String> {
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let clean = rest.trim().trim_end_matches('#').trim();
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
 
-    let md_files: Vec<PathBuf> = WalkDir::new(&posts_dir)
+fn is_hugo_draft_section_path(content_dir: &Path, file_path: &Path) -> bool {
+    let Ok(rel) = file_path.strip_prefix(content_dir) else {
+        return false;
+    };
+    let mut comps = rel.components();
+    let Some(std::path::Component::Normal(first)) = comps.next() else {
+        return false;
+    };
+    if comps.next().is_none() {
+        return false;
+    }
+    let Some(section) = first.to_str() else {
+        return false;
+    };
+    HUGO_DRAFT_SECTIONS
+        .iter()
+        .any(|d| section.eq_ignore_ascii_case(d))
+}
+
+fn is_hugo_section_root_dir(content_dir: &Path, dir: &Path) -> bool {
+    if dir == content_dir {
+        return true;
+    }
+    if dir.join("_index.md").is_file() || dir.join("_index.markdown").is_file() {
+        return true;
+    }
+    if dir.parent() == Some(content_dir) {
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+            if name.eq_ignore_ascii_case("posts")
+                || name.eq_ignore_ascii_case("post")
+                || HUGO_DRAFT_SECTIONS.iter().any(|d| name.eq_ignore_ascii_case(d))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn scan_hugo_posts(root: &Path) -> Vec<PostSummary> {
+    let content_dir = root.join("content");
+    if !content_dir.is_dir() {
+        return Vec::new();
+    }
+
+    let md_files: Vec<PathBuf> = WalkDir::new(&content_dir)
         .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_dir() {
+                let Some(name) = entry.file_name().to_str() else {
+                    return true;
+                };
+                if name.starts_with('.') {
+                    return false;
+                }
+                if entry.depth() == 1
+                    && HUGO_TAXONOMY_DIRS
+                        .iter()
+                        .any(|tax| name.eq_ignore_ascii_case(tax))
+                {
+                    return false;
+                }
+            }
+            true
+        })
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
-                .unwrap_or(false)
-        })
+        .filter(|p| is_markdown_file(p))
         .collect();
 
     let mut bundle_dirs: HashSet<PathBuf> = HashSet::new();
     for path in &md_files {
         if is_page_bundle_doc(path) {
             if let Some(parent) = path.parent() {
-                if parent != posts_dir {
+                if !is_hugo_section_root_dir(&content_dir, parent) {
                     bundle_dirs.insert(parent.to_path_buf());
                 }
             }
@@ -848,7 +1137,11 @@ fn scan_hugo_posts(root: &Path) -> Vec<PostSummary> {
         {
             continue;
         }
-        let is_bundle = is_page_bundle_doc(path) && path.parent() != Some(posts_dir.as_path());
+        let is_bundle = is_page_bundle_doc(path)
+            && path
+                .parent()
+                .map(|p| bundle_dirs.contains(p))
+                .unwrap_or(false);
         if !is_bundle {
             if let Some(parent) = path.parent() {
                 if bundle_dirs.contains(parent) {
@@ -856,7 +1149,77 @@ fn scan_hugo_posts(root: &Path) -> Vec<PostSummary> {
                 }
             }
         }
-        if let Ok(summary) = parse_hugo_post_file(root, path, is_bundle) {
+        if let Ok(mut summary) = parse_hugo_post_file(root, path, is_bundle) {
+            if is_hugo_draft_section_path(&content_dir, path) {
+                summary.is_draft = true;
+            }
+            posts.push(summary);
+        }
+    }
+    posts
+}
+
+fn scan_markdown_dir_posts(root: &Path) -> Vec<PostSummary> {
+    let md_files: Vec<PathBuf> = WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    return !is_ignored_scan_dir(name);
+                }
+            }
+            true
+        })
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .filter(|p| is_markdown_file(p))
+        .collect();
+
+    let mut bundle_dirs: HashSet<PathBuf> = HashSet::new();
+    for path in &md_files {
+        if is_page_bundle_doc(path) {
+            if let Some(parent) = path.parent() {
+                if parent != root {
+                    bundle_dirs.insert(parent.to_path_buf());
+                }
+            }
+        }
+    }
+
+    let mut posts = Vec::new();
+    for path in &md_files {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if file_name.eq_ignore_ascii_case("_index.md")
+            || file_name.eq_ignore_ascii_case("_index.markdown")
+        {
+            continue;
+        }
+        let is_bundle = is_page_bundle_doc(path) && path.parent() != Some(root);
+        if !is_bundle {
+            if let Some(parent) = path.parent() {
+                if bundle_dirs.contains(parent) {
+                    continue;
+                }
+            }
+        }
+        if let Ok(mut summary) = parse_hugo_post_file(root, path, is_bundle) {
+            if summary.title == summary.slug {
+                if let Ok(raw) = fs::read_to_string(path) {
+                    let (_, fm_raw, body) = split_front_matter_with_format(&raw);
+                    if fm_raw.is_none() {
+                        if let Some(h1) = extract_first_h1_heading(&body) {
+                            summary.title = h1;
+                        }
+                    }
+                }
+            }
             posts.push(summary);
         }
     }
@@ -874,6 +1237,16 @@ pub fn scan_hexo_site(root_path: &str) -> AppResult<SiteScanResult> {
 
     if config.engine == SiteEngine::Hugo.as_str() {
         posts = scan_hugo_posts(&root);
+        for summary in &posts {
+            for t in &summary.tags {
+                *tag_counts.entry(t.clone()).or_insert(0) += 1;
+            }
+            for c in &summary.categories {
+                *category_counts.entry(c.clone()).or_insert(0) += 1;
+            }
+        }
+    } else if config.engine == SiteEngine::Markdown.as_str() {
+        posts = scan_markdown_dir_posts(&root);
         for summary in &posts {
             for t in &summary.tags {
                 *tag_counts.entry(t.clone()).or_insert(0) += 1;
@@ -1083,59 +1456,114 @@ fn render_scaffold(
 fn render_hugo_post_doc(
     title: &str,
     is_draft: bool,
+    omit_draft_field: bool,
     tags: &[String],
     categories: &[String],
 ) -> String {
     let now = Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let escaped_title = quote_yaml_scalar(title);
-    let base_fm = format!(
-        "title: {}\ndate: {}\ndraft: {}",
-        escaped_title, now, is_draft
-    );
+    let base_fm = if omit_draft_field {
+        format!("title: {}\ndate: {}", escaped_title, now)
+    } else {
+        format!(
+            "title: {}\ndate: {}\ndraft: {}",
+            escaped_title, now, is_draft
+        )
+    };
     let fm = inject_yaml_list_field(&base_fm, "categories", categories);
     let fm = inject_yaml_list_field(&fm, "tags", tags);
     format!("---\n{}\n---\n\n", fm)
 }
 
+fn resolve_desired_stem(title: &str, slug_override: Option<&str>) -> String {
+    if let Some(custom) = slug_override {
+        let s = sanitize_filename_stem(custom);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    let s = sanitize_filename_stem(title);
+    if s.is_empty() {
+        format!("untitled-{}", Local::now().format("%Y%m%d-%H%M%S"))
+    } else {
+        s
+    }
+}
+
 fn create_hugo_post(
     root: &Path,
     title: &str,
+    slug_override: Option<&str>,
     is_draft: bool,
     tags: Vec<String>,
     categories: Vec<String>,
 ) -> AppResult<PostSummary> {
-    let posts_base = resolve_hugo_posts_dir(root)
-        .unwrap_or_else(|| root.join("content").join("posts"));
-    fs::create_dir_all(&posts_base)?;
-
-    let base_stem = {
-        let s = sanitize_filename_stem(title);
-        if s.is_empty() {
-            format!("untitled-{}", Local::now().format("%Y%m%d-%H%M%S"))
-        } else {
-            s
-        }
+    let draft_section_dir = if is_draft {
+        resolve_hugo_draft_section_dir(root)
+    } else {
+        None
     };
+    let use_section_draft = draft_section_dir.is_some();
+    let target_base = draft_section_dir
+        .or_else(|| resolve_hugo_posts_dir(root))
+        .unwrap_or_else(|| root.join("content").join("posts"));
+    fs::create_dir_all(&target_base)?;
+
+    let base_stem = resolve_desired_stem(title, slug_override);
 
     let mut slug = base_stem.clone();
     let mut counter = 2usize;
-    while posts_base.join(&slug).exists() || posts_base.join(format!("{}.md", slug)).exists() {
+    while target_base.join(&slug).exists() || target_base.join(format!("{}.md", slug)).exists() {
         slug = format!("{}-{}", base_stem, counter);
         counter += 1;
     }
 
-    let bundle_dir = posts_base.join(&slug);
+    let bundle_dir = target_base.join(&slug);
     fs::create_dir_all(&bundle_dir)?;
     let file_path = bundle_dir.join("index.md");
-    let content = render_hugo_post_doc(title.trim(), is_draft, &tags, &categories);
+    let content = render_hugo_post_doc(
+        title.trim(),
+        is_draft,
+        use_section_draft,
+        &tags,
+        &categories,
+    );
     fs::write(&file_path, content)?;
 
-    parse_hugo_post_file(root, &file_path, true)
+    let mut summary = parse_hugo_post_file(root, &file_path, true)?;
+    if use_section_draft {
+        summary.is_draft = true;
+    }
+    Ok(summary)
 }
 
-pub fn create_hexo_post(
+fn create_markdown_dir_post(
+    root: &Path,
+    title: &str,
+    slug_override: Option<&str>,
+    is_draft: bool,
+    tags: Vec<String>,
+    categories: Vec<String>,
+) -> AppResult<PostSummary> {
+    fs::create_dir_all(root)?;
+    let base_stem = resolve_desired_stem(title, slug_override);
+    let mut stem = base_stem.clone();
+    let mut counter = 2usize;
+    while root.join(format!("{}.md", stem)).exists() || root.join(&stem).exists() {
+        stem = format!("{}-{}", base_stem, counter);
+        counter += 1;
+    }
+
+    let file_path = root.join(format!("{}.md", stem));
+    let content = render_hugo_post_doc(title.trim(), is_draft, !is_draft, &tags, &categories);
+    fs::write(&file_path, content)?;
+    parse_hugo_post_file(root, &file_path, false)
+}
+
+pub fn create_hexo_post_with_slug(
     root_path: &str,
     title: &str,
+    slug_override: Option<&str>,
     is_draft: bool,
     tags: Vec<String>,
     categories: Vec<String>,
@@ -1143,7 +1571,10 @@ pub fn create_hexo_post(
     let config = inspect_hexo_site(root_path)?;
     let root = PathBuf::from(&config.root_path);
     if config.engine == SiteEngine::Hugo.as_str() {
-        return create_hugo_post(&root, title, is_draft, tags, categories);
+        return create_hugo_post(&root, title, slug_override, is_draft, tags, categories);
+    }
+    if config.engine == SiteEngine::Markdown.as_str() {
+        return create_markdown_dir_post(&root, title, slug_override, is_draft, tags, categories);
     }
 
     let target_dir = root
@@ -1151,14 +1582,7 @@ pub fn create_hexo_post(
         .join(if is_draft { "_drafts" } else { "_posts" });
     fs::create_dir_all(&target_dir)?;
 
-    let base_stem = {
-        let s = sanitize_filename_stem(title);
-        if s.is_empty() {
-            format!("untitled-{}", Local::now().format("%Y%m%d-%H%M%S"))
-        } else {
-            s
-        }
-    };
+    let base_stem = resolve_desired_stem(title, slug_override);
 
     let mut stem = base_stem.clone();
     let mut counter = 2usize;
@@ -1177,6 +1601,17 @@ pub fn create_hexo_post(
     }
 
     parse_post_file(&root, &file_path, is_draft)
+}
+
+#[cfg(test)]
+pub fn create_hexo_post(
+    root_path: &str,
+    title: &str,
+    is_draft: bool,
+    tags: Vec<String>,
+    categories: Vec<String>,
+) -> AppResult<PostSummary> {
+    create_hexo_post_with_slug(root_path, title, None, is_draft, tags, categories)
 }
 
 fn update_draft_in_front_matter(content: &str, next_draft: bool) -> String {
@@ -1208,17 +1643,133 @@ fn update_draft_in_front_matter(content: &str, next_draft: bool) -> String {
     }
 }
 
+fn move_hugo_entry_between_sections(
+    root: &Path,
+    src: &Path,
+    src_section_dir: &Path,
+    dst_section_dir: &Path,
+    target_is_draft: bool,
+    clear_fm_draft: bool,
+) -> AppResult<PostSummary> {
+    fs::create_dir_all(dst_section_dir)?;
+    let norm_src_section = normalize_path(src_section_dir);
+    let is_bundle = is_page_bundle_doc(src)
+        && src
+            .parent()
+            .map(|p| normalize_path(p) != norm_src_section)
+            .unwrap_or(false);
+
+    if is_bundle {
+        let src_bundle = src
+            .parent()
+            .ok_or_else(|| AppError::InvalidPath("Bundle has no parent directory".into()))?;
+        let bundle_name = src_bundle
+            .file_name()
+            .ok_or_else(|| AppError::InvalidPath("Invalid bundle directory name".into()))?;
+        let file_name = src
+            .file_name()
+            .ok_or_else(|| AppError::InvalidPath("Invalid post filename".into()))?;
+        let dst_bundle = dst_section_dir.join(bundle_name);
+        if dst_bundle.exists() {
+            return Err(AppError::AlreadyExists(format!(
+                "Target post bundle already exists: {}",
+                dst_bundle.display()
+            )));
+        }
+        fs::rename(src_bundle, &dst_bundle)?;
+        let dst_file = dst_bundle.join(file_name);
+        if clear_fm_draft {
+            if let Ok(raw) = fs::read_to_string(&dst_file) {
+                let updated = update_draft_in_front_matter(&raw, false);
+                let _ = fs::write(&dst_file, updated);
+            }
+        }
+        let mut summary = parse_hugo_post_file(root, &dst_file, true)?;
+        summary.is_draft = target_is_draft;
+        return Ok(summary);
+    }
+
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| AppError::InvalidPath("Invalid post filename".into()))?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let dst_file = dst_section_dir.join(file_name);
+    if dst_file.exists() {
+        return Err(AppError::AlreadyExists(format!(
+            "Target post already exists: {}",
+            dst_file.display()
+        )));
+    }
+    fs::rename(src, &dst_file)?;
+    if !stem.is_empty() {
+        if let Some(src_parent) = src.parent() {
+            let src_assets = src_parent.join(&stem);
+            if src_assets.is_dir() {
+                let dst_assets = dst_section_dir.join(&stem);
+                if !dst_assets.exists() {
+                    let _ = fs::rename(src_assets, dst_assets);
+                }
+            }
+        }
+    }
+    if clear_fm_draft {
+        if let Ok(raw) = fs::read_to_string(&dst_file) {
+            let updated = update_draft_in_front_matter(&raw, false);
+            let _ = fs::write(&dst_file, updated);
+        }
+    }
+    let mut summary = parse_hugo_post_file(root, &dst_file, false)?;
+    summary.is_draft = target_is_draft;
+    Ok(summary)
+}
+
 fn toggle_hugo_draft(root: &Path, src: &Path) -> AppResult<PostSummary> {
     let raw = fs::read_to_string(src)?;
     let (format, fm_raw, _) = split_front_matter_with_format(&raw);
     let fields = parse_front_matter_fields(format, fm_raw.as_deref());
+
+    if let Some(draft_dir) = resolve_hugo_draft_section_dir(root) {
+        let posts_dir = resolve_hugo_posts_dir(root)
+            .unwrap_or_else(|| root.join("content").join("posts"));
+        let norm_src = normalize_path(src);
+        let norm_draft = normalize_path(&draft_dir);
+        let norm_posts = normalize_path(&posts_dir);
+
+        if norm_src.starts_with(&norm_draft) {
+            return move_hugo_entry_between_sections(
+                root,
+                src,
+                &draft_dir,
+                &posts_dir,
+                false,
+                fields.is_draft,
+            );
+        }
+        if !fields.is_draft && norm_src.starts_with(&norm_posts) {
+            return move_hugo_entry_between_sections(
+                root,
+                src,
+                &posts_dir,
+                &draft_dir,
+                true,
+                false,
+            );
+        }
+    }
+
     let next_draft = !fields.is_draft;
     let updated = update_draft_in_front_matter(&raw, next_draft);
     fs::write(src, updated)?;
 
+    let content_dir = root.join("content");
     let is_bundle = is_page_bundle_doc(src)
-        && resolve_hugo_posts_dir(root)
-            .map(|d| src.parent() != Some(d.as_path()))
+        && src
+            .parent()
+            .map(|p| !is_hugo_section_root_dir(&content_dir, p))
             .unwrap_or_else(|| is_hugo_page_bundle(src));
     parse_hugo_post_file(root, src, is_bundle)
 }
@@ -1231,7 +1782,9 @@ pub fn toggle_post_draft(root_path: &str, file_path: &str) -> AppResult<PostSumm
         return Err(AppError::NotFound(format!("Post not found: {}", file_path)));
     }
 
-    if config.engine == SiteEngine::Hugo.as_str() {
+    if config.engine == SiteEngine::Hugo.as_str()
+        || config.engine == SiteEngine::Markdown.as_str()
+    {
         return toggle_hugo_draft(&root, &src);
     }
 
@@ -1916,6 +2469,101 @@ mod tests {
     }
 
     #[test]
+    fn test_hugo_multi_section_draft_dir_and_custom_slug_lifecycle() {
+        let hugo = create_mock_hugo_site();
+        let root = hugo.path();
+        let root_str = root.to_str().unwrap();
+
+        // Create taxonomy _index.md files that must be skipped
+        fs::create_dir_all(root.join("content/categories/tech")).unwrap();
+        fs::write(root.join("content/categories/_index.md"), "---\ntitle: Categories\n---\n").unwrap();
+        fs::write(root.join("content/categories/tech/_index.md"), "---\ntitle: Tech\n---\n").unwrap();
+        fs::create_dir_all(root.join("content/tags")).unwrap();
+        fs::write(root.join("content/tags/_index.md"), "---\ntitle: Tags\n---\n").unwrap();
+
+        // Create custom content/d draft section (Cloudflare Access preview convention) + content/notes section
+        fs::create_dir_all(root.join("content/d/fxpeek-ext")).unwrap();
+        fs::write(root.join("content/d/_index.md"), "---\ntitle: 草稿\n---\n").unwrap();
+        fs::write(
+            root.join("content/d/fxpeek-ext/index.md"),
+            "---\ntitle: FxPeek 扩展实战\ndate: 2026-12-01\ntags: [Chrome]\n---\n\nDraft body.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("content/notes")).unwrap();
+        fs::write(
+            root.join("content/notes/quick-note.md"),
+            "---\ntitle: Quick Note\ndate: 2026-06-01\n---\n\nNote body.\n",
+        )
+        .unwrap();
+
+        // Subfolder selection (content/posts) auto-resolves up to Hugo site root
+        let sub_posts = root.join("content/posts");
+        let resolved_cfg = inspect_hexo_site(sub_posts.to_str().unwrap()).unwrap();
+        assert_eq!(Path::new(&resolved_cfg.root_path), root);
+        assert!(resolved_cfg.has_drafts_dir);
+
+        let scan = scan_hexo_site(sub_posts.to_str().unwrap()).unwrap();
+        assert_eq!(scan.posts.len(), 2);
+        let draft_post = scan.posts.iter().find(|p| p.slug == "fxpeek-ext").unwrap();
+        assert!(draft_post.is_draft);
+        let note_post = scan.posts.iter().find(|p| p.slug == "quick-note").unwrap();
+        assert!(!note_post.is_draft);
+
+        // Create published post with explicit English slug + Chinese title
+        let vpn_post = create_hexo_post_with_slug(
+            root_str,
+            "自建多区域 VPN 节点架构指南",
+            Some("diy-multi-region-vpn-stack"),
+            false,
+            vec!["VPN".into(), "VPS".into()],
+            vec!["架构".into()],
+        )
+        .unwrap();
+        assert_eq!(vpn_post.slug, "diy-multi-region-vpn-stack");
+        assert_eq!(vpn_post.title, "自建多区域 VPN 节点架构指南");
+        assert!(!vpn_post.is_draft);
+        assert!(vpn_post
+            .file_path
+            .ends_with("content/posts/diy-multi-region-vpn-stack/index.md"));
+
+        // Move published bundle into content/d/ and publish it back to content/posts/
+        let moved_draft = toggle_post_draft(root_str, &vpn_post.file_path).unwrap();
+        assert!(moved_draft.is_draft);
+        assert!(moved_draft
+            .file_path
+            .ends_with("content/d/diy-multi-region-vpn-stack/index.md"));
+        assert!(!Path::new(&vpn_post.file_path).exists());
+
+        let republished = toggle_post_draft(root_str, &moved_draft.file_path).unwrap();
+        assert!(!republished.is_draft);
+        assert!(republished
+            .file_path
+            .ends_with("content/posts/diy-multi-region-vpn-stack/index.md"));
+    }
+
+    #[test]
+    fn test_plain_markdown_docs_directory_workspace() {
+        let docs_dir = TempDir::new().unwrap();
+        fs::write(
+            docs_dir.path().join("diy-vpn-node-architecture-guide.md"),
+            "# DIY 多区域 VPN 节点架构总览\n\n正文架构说明。\n",
+        )
+        .unwrap();
+        fs::create_dir_all(docs_dir.path().join("node_modules/pkg")).unwrap();
+        fs::write(
+            docs_dir.path().join("node_modules/pkg/README.md"),
+            "# Ignored Vendor Doc\n",
+        )
+        .unwrap();
+
+        let scan = scan_hexo_site(docs_dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(scan.config.engine, "markdown");
+        assert_eq!(scan.posts.len(), 1);
+        assert_eq!(scan.posts[0].slug, "diy-vpn-node-architecture-guide");
+        assert_eq!(scan.posts[0].title, "DIY 多区域 VPN 节点架构总览");
+    }
+
+    #[test]
     fn test_read_only_compatibility_with_real_hugo_blog() {
         let real_blog = Path::new("/Users/zac/code/github/blog/my-blog");
         if !real_blog.is_dir() {
@@ -1926,7 +2574,14 @@ mod tests {
         assert_eq!(scan.config.title, "Zac");
         assert_eq!(scan.config.url.as_deref(), Some("https://blog.ause.cc/"));
         assert_eq!(scan.config.source_dir, "content");
-        assert!(!scan.posts.is_empty());
+        assert!(scan.posts.len() >= 6);
+        assert!(scan.posts.iter().any(|p| p.relative_path.starts_with("content/posts/") && !p.is_draft));
+        assert!(scan.posts.iter().any(|p| p.relative_path.starts_with("content/d/") && p.is_draft));
         assert!(scan.posts.iter().all(|p| !p.file_name.eq_ignore_ascii_case("_index.md")));
+
+        // Selecting content/posts subdirectory resolves to the exact same Hugo root
+        let sub_scan = scan_hexo_site("/Users/zac/code/github/blog/my-blog/content/posts").unwrap();
+        assert_eq!(sub_scan.config.root_path, "/Users/zac/code/github/blog/my-blog");
+        assert_eq!(sub_scan.posts.len(), scan.posts.len());
     }
 }

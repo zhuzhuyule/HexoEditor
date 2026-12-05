@@ -15,7 +15,10 @@ use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
 
 use crate::error::{AppError, AppResult};
-use crate::hexo::{detect_site_engine, SiteEngine};
+use crate::hexo::{
+    detect_hugo_deploy_strategy, detect_site_engine, read_hugo_config_values,
+    resolve_site_root_candidate, SiteEngine,
+};
 use crate::models::{HexoCliOutputEvent, HexoCliStatus, KillPortResult};
 
 pub const HEXO_CLI_OUTPUT_EVENT: &str = "hexo-cli-output";
@@ -97,10 +100,48 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn read_hugo_dev_script_port(site_root: &Path) -> Option<u16> {
+    let dev_sh = site_root.join("dev.sh");
+    let raw = fs::read_to_string(dev_sh).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("PORT=") {
+            let digits = rest
+                .trim_matches(['"', '\''])
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or("");
+            if let Ok(port) = digits.parse::<u16>() {
+                if port > 0 {
+                    return Some(port);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn format_local_server_url(cfg: &HexoServerConfig) -> String {
+    let trimmed = cfg.ip.trim();
+    let host = if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed == "0.0.0.0"
+        || trimmed == "::"
+        || trimmed == "127.0.0.1"
+    {
+        "localhost".to_string()
+    } else if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{}]", trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    format!("http://{}:{}/", host, cfg.port)
+}
+
 pub fn read_server_config(site_root: &Path) -> HexoServerConfig {
     if detect_site_engine(site_root) == Some(SiteEngine::Hugo) {
         return HexoServerConfig {
-            port: 1313,
+            port: read_hugo_dev_script_port(site_root).unwrap_or(1313),
             ip: "localhost".to_string(),
         };
     }
@@ -518,7 +559,7 @@ pub fn strip_ansi_codes(input: &str) -> String {
 pub fn extract_hexo_server_url(line: &str) -> Option<String> {
     let clean = strip_ansi_codes(line);
     let re = Regex::new(
-        r"(?i)(?:Hexo is running at|Web Server is available at)\s+(https?://[^\s,;'`\x22)>\]]+)",
+        r"(?i)(?:Hexo is running at|Web Server is available at)\s+((?:https?:)?//[^\s,;'`\x22)>\]]+)",
     )
     .expect("valid regex");
     let caps = re.captures(&clean)?;
@@ -526,6 +567,8 @@ pub fn extract_hexo_server_url(line: &str) -> Option<String> {
     let trimmed = raw.trim_end_matches('.');
     if trimmed.is_empty() {
         None
+    } else if trimmed.starts_with("//") {
+        Some(format!("http:{}", trimmed))
     } else {
         Some(trimmed.to_string())
     }
@@ -826,6 +869,7 @@ fn spawn_stream_readers(
     let engine_label = match engine {
         SiteEngine::Hugo => "Hugo",
         SiteEngine::Hexo => "Hexo",
+        SiteEngine::Markdown => "Markdown",
     };
     let stdout_task = tauri::async_runtime::spawn(async move {
         let Some(out) = stdout else { return };
@@ -897,12 +941,115 @@ async fn wait_or_stop_child(
     (exit_status, stopped_by_user)
 }
 
+fn emit_hugo_git_ci_summary(app: &AppHandle, site_root: &Path) {
+    let output = std::process::Command::new("git")
+        .args([
+            "-C",
+            &site_root.to_string_lossy(),
+            "status",
+            "-sb",
+            "--",
+            "content",
+            "static",
+            "assets",
+            "config",
+            "hugo.toml",
+        ])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            emit_output(
+                app,
+                "system",
+                "✓ Hugo production build (`hugo --minify`) verified. Git CI / Cloudflare Pages content status:",
+            );
+            for line in text.lines() {
+                if !line.trim().is_empty() {
+                    emit_output(app, "stdout", format!("  {}", line));
+                }
+            }
+        }
+        _ => {
+            emit_output(
+                app,
+                "system",
+                "✓ Hugo production build (`hugo --minify`) verified in public/.",
+            );
+        }
+    }
+}
+
 impl HexoCliState {
     pub fn get_status(&self) -> HexoCliStatus {
         self.runtime
             .lock()
             .map(|rt| rt.status.clone())
             .unwrap_or_default()
+    }
+
+    /// Probes whether the active site's preview server port is already listening locally
+    /// (e.g. an external `hugo server` or `hexo s` terminal), attaching non-destructively.
+    pub fn probe_site_server(&self, app: &AppHandle, site_root: &str) -> AppResult<HexoCliStatus> {
+        let raw_path = PathBuf::from(site_root);
+        if !raw_path.is_dir() {
+            return Ok(self.get_status());
+        }
+        let root_path = resolve_site_root_candidate(&raw_path);
+        let engine = match detect_site_engine(&root_path) {
+            Some(SiteEngine::Markdown) => return Ok(self.get_status()),
+            Some(e) => e,
+            None => {
+                if root_path.join("source").join("_posts").is_dir() {
+                    SiteEngine::Hexo
+                } else {
+                    return Ok(self.get_status());
+                }
+            }
+        };
+
+        let cfg = read_server_config(&root_path);
+        let listening = is_port_in_use(&cfg.ip, cfg.port);
+        let url = format_local_server_url(&cfg);
+        let engine_label = match engine {
+            SiteEngine::Hugo => "Hugo",
+            SiteEngine::Hexo => "Hexo",
+            SiteEngine::Markdown => "Markdown",
+        };
+
+        let mut rt = self
+            .runtime
+            .lock()
+            .map_err(|_| AppError::Watcher("failed to lock Hexo CLI state".into()))?;
+        if rt.active.is_some() || rt.status.running {
+            return Ok(rt.status.clone());
+        }
+
+        if listening {
+            let status = HexoCliStatus {
+                running: false,
+                action: Some("server".to_string()),
+                server_running: true,
+                server_url: Some(url.clone()),
+                exit_code: None,
+                message: Some(format!("{} is running at {}", engine_label, url)),
+            };
+            rt.status = status.clone();
+            drop(rt);
+            emit_status(app, &status);
+            Ok(status)
+        } else {
+            if rt.status.server_running {
+                rt.status.server_running = false;
+                rt.status.server_url = None;
+                rt.status.message = None;
+                let cleared = rt.status.clone();
+                drop(rt);
+                emit_status(app, &cleared);
+                return Ok(cleared);
+            }
+            Ok(rt.status.clone())
+        }
     }
 
     fn try_acquire_start_slot(&self) -> AppResult<StartingGuard> {
@@ -931,13 +1078,14 @@ impl HexoCliState {
         action_raw: &str,
     ) -> AppResult<HexoCliStatus> {
         let action = HexoAction::parse(action_raw)?;
-        let root_path = PathBuf::from(site_root);
-        if !root_path.is_dir() {
+        let raw_root = PathBuf::from(site_root);
+        if !raw_root.is_dir() {
             return Err(AppError::NotFound(format!(
                 "Site directory does not exist: {}",
                 site_root
             )));
         }
+        let root_path = resolve_site_root_candidate(&raw_root);
 
         let engine = detect_site_engine(&root_path).unwrap_or(SiteEngine::Hexo);
         let engine_cmd = engine.as_str();
@@ -983,35 +1131,122 @@ impl HexoCliState {
         let server_cfg = if action == HexoAction::Server {
             let cfg = read_server_config(&root_path);
             if is_port_in_use(&cfg.ip, cfg.port) {
-                let msg = format!(
-                    "Port {} is already in use on {}. Stop the process or kill port {}.",
-                    cfg.port, cfg.ip, cfg.port
+                let url = format_local_server_url(&cfg);
+                let attach_msg = format!(
+                    "Detected active local server at {} — attached for live preview. (Click 'Free Port' if you want to restart it)",
+                    url
                 );
-                emit_output(&app, "system", &msg);
-                return Err(AppError::AlreadyExists(msg));
+                emit_output(&app, "system", &attach_msg);
+                let attached_status = HexoCliStatus {
+                    running: false,
+                    action: Some("server".to_string()),
+                    server_running: true,
+                    server_url: Some(url.clone()),
+                    exit_code: None,
+                    message: Some(format!(
+                        "{} is running at {}",
+                        if engine == SiteEngine::Hugo { "Hugo" } else { "Hexo" },
+                        url
+                    )),
+                };
+                {
+                    let mut rt = self
+                        .runtime
+                        .lock()
+                        .map_err(|_| AppError::Watcher("failed to lock Hexo CLI state".into()))?;
+                    rt.starting = false;
+                    start_guard.disarm();
+                    rt.status = attached_status.clone();
+                }
+                emit_status(&app, &attached_status);
+                return Ok(attached_status);
             }
             Some(cfg)
         } else {
             None
         };
 
+        let mut hugo_git_ci_preflight = false;
         let (invocation, follow_up_invocation) = match engine {
             SiteEngine::Hexo => (resolve_hexo_invocation(&root_path, action)?, None),
             SiteEngine::Hugo => match action {
-                HexoAction::Server => (
-                    resolve_hugo_invocation(&root_path, vec!["server".into(), "-D".into()])?,
+                HexoAction::Server => {
+                    let port = server_cfg.as_ref().map(|c| c.port).unwrap_or(1313);
+                    (
+                        resolve_hugo_invocation(
+                            &root_path,
+                            vec![
+                                "server".into(),
+                                "-D".into(),
+                                "--disableFastRender".into(),
+                                "--navigateToChanged".into(),
+                                "--bind".into(),
+                                "127.0.0.1".into(),
+                                "--port".into(),
+                                port.to_string(),
+                            ],
+                        )?,
+                        None,
+                    )
+                }
+                HexoAction::Generate => (
+                    resolve_hugo_invocation(&root_path, vec!["--minify".into()])?,
                     None,
                 ),
-                HexoAction::Generate => (resolve_hugo_invocation(&root_path, Vec::new())?, None),
-                HexoAction::Deploy => {
-                    (resolve_hugo_invocation(&root_path, vec!["deploy".into()])?, None)
+                HexoAction::Deploy | HexoAction::GenerateDeploy => {
+                    let raw_cfg = read_hugo_config_values(&root_path);
+                    match detect_hugo_deploy_strategy(&root_path, &raw_cfg) {
+                        "script" => {
+                            let home = user_home_dir();
+                            let existing = std::env::var_os("PATH");
+                            let dirs = build_candidate_path_dirs(
+                                Some(&root_path),
+                                home.as_deref(),
+                                existing.as_deref(),
+                            );
+                            let path_env =
+                                std::env::join_paths(&dirs).unwrap_or_else(|_| OsString::new());
+                            (
+                                HexoInvocation {
+                                    program: PathBuf::from("sh"),
+                                    args: vec!["./deploy.sh".into()],
+                                    path_env,
+                                },
+                                None,
+                            )
+                        }
+                        "hugo_deploy" => {
+                            if action == HexoAction::Deploy {
+                                (
+                                    resolve_hugo_invocation(&root_path, vec!["deploy".into()])?,
+                                    None,
+                                )
+                            } else {
+                                (
+                                    resolve_hugo_invocation(&root_path, vec!["--minify".into()])?,
+                                    Some(resolve_hugo_invocation(
+                                        &root_path,
+                                        vec!["deploy".into()],
+                                    )?),
+                                )
+                            }
+                        }
+                        _ => {
+                            hugo_git_ci_preflight = true;
+                            (
+                                resolve_hugo_invocation(&root_path, vec!["--minify".into()])?,
+                                None,
+                            )
+                        }
+                    }
                 }
-                HexoAction::GenerateDeploy => (
-                    resolve_hugo_invocation(&root_path, Vec::new())?,
-                    Some(resolve_hugo_invocation(&root_path, vec!["deploy".into()])?),
-                ),
                 HexoAction::Clean => unreachable!("handled above"),
             },
+            SiteEngine::Markdown => {
+                return Err(AppError::InvalidInput(
+                    "Build/preview CLI commands require a Hexo or Hugo site.".into(),
+                ));
+            }
         };
 
         let mut child = spawn_cli_child(&root_path, &invocation)?;
@@ -1129,6 +1364,10 @@ impl HexoCliState {
                 }
             }
 
+            if !stopped_by_user && exit_status.and_then(|s| s.code()) == Some(0) && hugo_git_ci_preflight {
+                emit_hugo_git_ci_summary(&app_wait, &root_for_followup);
+            }
+
             let exit_code = exit_status.and_then(|s| s.code());
             let final_msg = if stopped_by_user {
                 format!("Stopped `{} {}`.", engine_cmd, action.as_str())
@@ -1178,6 +1417,7 @@ impl HexoCliState {
     }
 
     pub async fn stop_command(&self, app: AppHandle) -> AppResult<HexoCliStatus> {
+        let mut detached_status: Option<HexoCliStatus> = None;
         let stop_handle = {
             let mut rt = self
                 .runtime
@@ -1188,10 +1428,26 @@ impl HexoCliState {
                 let done_rx = active.done_rx.clone();
                 let pid = active.pid;
                 Some((tx, done_rx, pid))
+            } else if rt.status.server_running {
+                rt.status.server_running = false;
+                rt.status.server_url = None;
+                rt.status.message = Some("Stopped `preview`.".to_string());
+                detached_status = Some(rt.status.clone());
+                None
             } else {
                 None
             }
         };
+
+        if let Some(status) = detached_status {
+            emit_output(
+                &app,
+                "system",
+                "Detached from external preview server (use 'Free Port' if you also want to terminate the external process).",
+            );
+            emit_status(&app, &status);
+            return Ok(status);
+        }
 
         if let Some((tx, mut done_rx, pid)) = stop_handle {
             emit_output(&app, "system", "Stopping Hexo process...");
@@ -1566,6 +1822,12 @@ mod tests {
                 "\x1b[32mWeb Server is available at\x1b[0m http://127.0.0.1:1313/blog/"
             ),
             Some("http://127.0.0.1:1313/blog/".to_string())
+        );
+        assert_eq!(
+            extract_hexo_server_url(
+                "Web Server is available at //localhost:1313/ (bind address 0.0.0.0)"
+            ),
+            Some("http://localhost:1313/".to_string())
         );
 
         let dir = TempDir::new().unwrap();

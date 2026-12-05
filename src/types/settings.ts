@@ -36,6 +36,8 @@ export interface EditorPreferences {
   titleBarMode?: TitleBarMode;
   uiFontSize?: UiFontSize;
   appThemeId?: string;
+  lastLightThemeId?: string;
+  lastDarkThemeId?: string;
   customThemes?: CustomAppTheme[];
   ai?: AiSettings;
 }

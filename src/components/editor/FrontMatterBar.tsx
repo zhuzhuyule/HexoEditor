@@ -17,7 +17,7 @@ import {
   updateFrontMatterInMarkdown,
 } from "@/lib/frontmatter";
 import { getMessages } from "@/lib/i18n";
-import { getFileStem, sanitizeSlugClient } from "@/lib/utils";
+import { getPostSlugFromPath, sanitizeSlugClient } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 import type { EditorTab, FrontMatterData } from "@/types";
 
@@ -146,7 +146,7 @@ export function FrontMatterBar({
   };
 
   const handleInitFrontMatter = () => {
-    const defaultTitle = tab.filePath ? getFileStem(tab.filePath) : msg.frontMatter.titlePlaceholder;
+    const defaultTitle = tab.filePath ? getPostSlugFromPath(tab.filePath) : msg.frontMatter.titlePlaceholder;
     updateFm({
       title: defaultTitle,
       date: formatCurrentLocalDate(),
@@ -156,7 +156,7 @@ export function FrontMatterBar({
     setExpanded(true);
   };
 
-  const currentStem = tab.filePath ? getFileStem(tab.filePath) : "";
+  const currentStem = tab.filePath ? getPostSlugFromPath(tab.filePath) : "";
   const titleSlug = sanitizeSlugClient(fm.title);
   const canSyncFilename = Boolean(
     !hasYamlError &&

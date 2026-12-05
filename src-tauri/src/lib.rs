@@ -175,6 +175,7 @@ async fn create_hexo_post(
     watcher: State<'_, FileWatcherState>,
     root_path: String,
     title: String,
+    slug: Option<String>,
     is_draft: bool,
     tags: Vec<String>,
     categories: Vec<String>,
@@ -182,24 +183,37 @@ async fn create_hexo_post(
     let watcher = watcher.inner().clone();
     run_blocking_io(move || {
         if let Ok(cfg) = hexo::inspect_hexo_site(&root_path) {
-            let stem = hexo::sanitize_filename_stem(&title);
+            let raw_stem = slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&title);
+            let stem = hexo::sanitize_filename_stem(raw_stem);
             if !stem.is_empty() {
-                let predicted = if cfg.engine == "hugo" {
-                    Path::new(&cfg.root_path)
-                        .join(&cfg.source_dir)
-                        .join("posts")
-                        .join(&stem)
-                        .join("index.md")
+                if cfg.engine == "hugo" {
+                    let content_base = Path::new(&cfg.root_path).join(&cfg.source_dir);
+                    watcher.mark_self_write(&content_base.join("posts").join(&stem).join("index.md"));
+                    watcher.mark_self_write(&content_base.join("d").join(&stem).join("index.md"));
+                    watcher.mark_self_write(&content_base.join("drafts").join(&stem).join("index.md"));
+                } else if cfg.engine == "markdown" {
+                    watcher.mark_self_write(&Path::new(&cfg.root_path).join(format!("{}.md", stem)));
                 } else {
-                    Path::new(&cfg.root_path)
+                    let predicted = Path::new(&cfg.root_path)
                         .join(&cfg.source_dir)
                         .join(if is_draft { "_drafts" } else { "_posts" })
-                        .join(format!("{}.md", stem))
-                };
-                watcher.mark_self_write(&predicted);
+                        .join(format!("{}.md", stem));
+                    watcher.mark_self_write(&predicted);
+                }
             }
         }
-        let summary = hexo::create_hexo_post(&root_path, &title, is_draft, tags, categories)?;
+        let summary = hexo::create_hexo_post_with_slug(
+            &root_path,
+            &title,
+            slug.as_deref(),
+            is_draft,
+            tags,
+            categories,
+        )?;
         watcher.mark_self_write(Path::new(&summary.file_path));
         Ok(summary)
     })
@@ -219,7 +233,20 @@ async fn toggle_post_draft(
             hexo::inspect_hexo_site(&root_path),
             Path::new(&file_path).file_name(),
         ) {
-            if cfg.engine != "hugo" {
+            if cfg.engine == "hugo" {
+                let content_base = Path::new(&cfg.root_path).join(&cfg.source_dir);
+                if let Some(bundle_name) = Path::new(&file_path)
+                    .parent()
+                    .and_then(|p| p.file_name())
+                {
+                    watcher.mark_self_write(
+                        &content_base.join("posts").join(bundle_name).join(file_name),
+                    );
+                    watcher.mark_self_write(
+                        &content_base.join("d").join(bundle_name).join(file_name),
+                    );
+                }
+            } else if cfg.engine == "hexo" {
                 let source = Path::new(&cfg.root_path).join(&cfg.source_dir);
                 watcher.mark_self_write(&source.join("_posts").join(file_name));
                 watcher.mark_self_write(&source.join("_drafts").join(file_name));
@@ -411,6 +438,15 @@ fn get_hexo_cli_status(cli: State<'_, HexoCliState>) -> HexoCliStatus {
 }
 
 #[tauri::command]
+fn probe_hexo_server(
+    app: AppHandle,
+    cli: State<'_, HexoCliState>,
+    site_root: String,
+) -> AppResult<HexoCliStatus> {
+    cli.probe_site_server(&app, &site_root)
+}
+
+#[tauri::command]
 async fn load_site_theme_css(root_path: String) -> AppResult<ThemeCssResult> {
     run_blocking_io(move || theme_css::load_site_theme_css(&root_path)).await
 }
@@ -574,6 +610,7 @@ pub fn run() {
             stop_hexo_command,
             kill_hexo_port,
             get_hexo_cli_status,
+            probe_hexo_server,
             load_site_theme_css,
             read_custom_css_file,
             resolve_quick_open,
