@@ -205,6 +205,7 @@ pub fn is_port_in_use(ip: &str, port: u16) -> bool {
     }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn parse_semver_tuple(name: &str) -> (u32, u32, u32) {
     let trimmed = name.trim_start_matches(['v', 'V']);
     let mut parts = trimmed.split('.');
@@ -228,6 +229,7 @@ fn parse_semver_tuple(name: &str) -> (u32, u32, u32) {
 }
 
 /// Scans `~/.nvm/versions/node/*/bin` sorted by descending semantic version.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn collect_nvm_node_bins(nvm_versions_dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(nvm_versions_dir) else {
         return Vec::new();
@@ -248,6 +250,7 @@ pub fn collect_nvm_node_bins(nvm_versions_dir: &Path) -> Vec<PathBuf> {
     versions.into_iter().map(|(_, p)| p).collect()
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn collect_fnm_node_bins(home_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let direct_candidates = [

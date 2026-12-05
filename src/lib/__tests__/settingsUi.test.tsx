@@ -346,6 +346,11 @@ describe("SettingsDialog & live MarkdownEditor typography", () => {
     expect(onImportCustomThemeCss).toHaveBeenCalledTimes(1);
     expect(onClearThemeCss).toHaveBeenCalledTimes(1);
 
+    // Shortcut labels follow the host platform (jsdom derives its user agent
+    // from process.platform), so pin macOS before asserting Cmd-based labels.
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("");
+
     // 4. Switch to About & Shortcuts
     await act(async () => {
       document.body
@@ -359,6 +364,47 @@ describe("SettingsDialog & live MarkdownEditor typography", () => {
     expect(document.body.textContent).toContain("Cmd+K");
     expect(document.body.textContent).toContain("Cmd+Alt+S");
     expect(document.body.textContent).toContain("Cmd+Option+1/2/3/4");
+  });
+
+  it("labels the About shortcuts with Ctrl and Alt outside macOS", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    );
+
+    await act(async () => {
+      root.render(
+        <SettingsDialog
+          open
+          onOpenChange={() => {}}
+          locale="zh-CN"
+          initialSection="about"
+          onLocaleChange={() => {}}
+          autoSave
+          onAutoSaveChange={() => {}}
+          editorPrefs={DEFAULT_EDITOR_PREFS}
+          onEditorPrefsChange={() => {}}
+          showLineNumbers
+          onShowLineNumbersChange={() => {}}
+          showToolbar
+          onShowToolbarChange={() => {}}
+          syncScroll
+          onSyncScrollChange={() => {}}
+          enableHexoTags
+          onEnableHexoTagsChange={() => {}}
+          themeCssLabel=""
+          hasActiveSite={false}
+          imageBed={DEFAULT_IMAGE_BED_SETTINGS}
+          onImageBedChange={() => {}}
+        />
+      );
+    });
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("Ctrl+K");
+    expect(text).toContain("Ctrl+Alt+S");
+    expect(text).toContain("Ctrl+Alt+1/2/3/4");
+    expect(text).not.toContain("Cmd+");
   });
 
   it("conditionally renders Image Bed fields, toggles secret visibility, and displays async test connection feedback", async () => {

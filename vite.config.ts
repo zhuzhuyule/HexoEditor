@@ -6,6 +6,14 @@ import { defineConfig } from "vite";
 
 const host = process.env.TAURI_DEV_HOST;
 
+// jsdom's default user agent is `Mozilla/5.0 (${process.platform}) ...`, so
+// platform-aware UI (shortcut labels) renders differently per host. Both user
+// agents are pinned so `pnpm test` behaves the same on a Mac and on the CI runner.
+const USER_AGENTS = [
+  "Mozilla/5.0 (darwin) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/26.1.0",
+  "Mozilla/5.0 (linux) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/26.1.0",
+];
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -98,5 +106,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     include: ["src/**/*.{test,spec}.{ts,tsx}", "scripts/**/*.test.mjs"],
+    projects: USER_AGENTS.map((userAgent) => ({
+      extends: true,
+      environmentOptions: { jsdom: { userAgent } },
+    })),
   },
 });

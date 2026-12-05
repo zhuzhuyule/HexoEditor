@@ -1711,7 +1711,9 @@ pub fn emit_permission_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use tempfile::TempDir;
 
     #[test]
