@@ -71,6 +71,7 @@ import {
   type LocalDocumentImageItem,
   type UnusedImageItem,
 } from "@/components/images/ImageBedUploadDialog";
+import { AppUpdateBanner } from "@/components/layout/AppUpdateBanner";
 import { ExternalChangeBanner } from "@/components/layout/ExternalChangeBanner";
 import { ToastHost } from "@/components/layout/ToastHost";
 import {
@@ -132,6 +133,7 @@ import {
   MIN_SIDEBAR_WIDTH,
   useAppStore,
 } from "@/stores/useAppStore";
+import { useUpdaterStore } from "@/stores/useUpdaterStore";
 import {
   DEFAULT_AI_SETTINGS,
   type AiPromptAction,
@@ -180,6 +182,9 @@ function summarizeImageBed(settings: ImageBedSettings): ImageBedConfigSummary {
     keepLocalAfterUpload: settings.keepLocalAfterUpload,
   };
 }
+
+/** Lets the workbench finish booting before the first release check. */
+const UPDATE_CHECK_DELAY_MS = 10_000;
 
 export function App() {
   const {
@@ -316,7 +321,22 @@ export function App() {
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [editorSelection, setEditorSelection] =
     useState<EditorSelectionChange | null>(null);
-  const [appVersion, setAppVersion] = useState("2.0.0-beta.1");
+  const [appVersion, setAppVersion] = useState("2.0.0");
+  // Release-channel auto-update. Never active under `tauri dev`, where an
+  // install would overwrite the debug binary being run.
+  const appUpdatesEnabled = !import.meta.env.DEV && api.isTauriRuntime();
+  const updateStatus = useUpdaterStore((s) => s.status);
+  const updateVersion = useUpdaterStore((s) => s.version);
+  const updateProgress = useUpdaterStore((s) => s.progress);
+  const updateError = useUpdaterStore((s) => s.error);
+  const updateBannerDismissed = useUpdaterStore((s) => s.bannerDismissed);
+  const dismissAppUpdateBanner = useUpdaterStore((s) => s.dismissBanner);
+  const { check: checkForAppUpdate, retry: retryAppUpdate } =
+    useUpdaterStore.getState();
+  const installAppUpdate = useCallback(async () => {
+    await saveAllTabs();
+    await useUpdaterStore.getState().installAndRelaunch();
+  }, [saveAllTabs]);
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
   const [imageManagerTab, setImageManagerTab] =
     useState<ImageManagerTab>("upload");
@@ -498,6 +518,15 @@ export function App() {
         .catch(() => {});
     }
   }, [hydrate]);
+
+  // Look for a new release once the workbench has settled in.
+  useEffect(() => {
+    if (!appUpdatesEnabled) return;
+    const timer = window.setTimeout(() => {
+      void useUpdaterStore.getState().check();
+    }, UPDATE_CHECK_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [appUpdatesEnabled]);
 
   // Reset inline AI popover & cached selection on tab switch or entering read mode
   useEffect(() => {
@@ -2688,6 +2717,22 @@ export function App() {
         locale={locale}
       />
 
+      {appUpdatesEnabled &&
+        !isFocusMode &&
+        !updateBannerDismissed &&
+        updateVersion &&
+        (updateStatus === "ready" || updateStatus === "error") && (
+          <AppUpdateBanner
+            locale={locale}
+            status={updateStatus}
+            version={updateVersion}
+            error={updateError}
+            onInstall={() => void installAppUpdate()}
+            onRetry={() => void retryAppUpdate()}
+            onDismiss={dismissAppUpdateBanner}
+          />
+        )}
+
       {/* In-App Settings Center (Cmd/Ctrl + ,) */}
       <SettingsDialog
         open={settingsOpen}
@@ -2695,6 +2740,19 @@ export function App() {
         locale={locale}
         initialSection={settingsSection}
         appVersion={appVersion}
+        appUpdate={
+          appUpdatesEnabled
+            ? {
+                status: updateStatus,
+                version: updateVersion,
+                progress: updateProgress,
+                error: updateError,
+                onCheck: () => void checkForAppUpdate(),
+                onRetry: () => void retryAppUpdate(),
+                onInstall: () => void installAppUpdate(),
+              }
+            : undefined
+        }
         onLocaleChange={setLocale}
         autoSave={autoSave}
         onAutoSaveChange={setAutoSave}

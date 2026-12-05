@@ -1,6 +1,6 @@
 [package]
 name = "hexo-editor"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 description = "HexoEditor V2 - Native lightweight Hexo & Hugo Markdown desktop workbench"
 authors = ["HexoEditor Contributors"]
 edition = "2021"
@@ -34,6 +34,8 @@ tokio = { version = "1", features = ["process", "io-util", "io-std", "sync", "ti
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 opendal = { version = "0.53", default-features = false, features = ["services-s3", "services-oss", "services-cos", "services-memory"] }
 base64 = "0.22"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
 
 [dev-dependencies]
 tempfile = "3"

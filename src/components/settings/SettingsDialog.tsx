@@ -26,6 +26,10 @@ import * as React from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { ModelSelectorBar } from "@/components/ai/ModelSelectorBar";
+import {
+  AppUpdateSettings,
+  type AppUpdateSettingsProps,
+} from "@/components/settings/AppUpdateSettings";
 import { McpServerCard } from "@/components/settings/McpServerCard";
 import { ThemeSettingsSection } from "@/components/settings/ThemeSettingsSection";
 import { Button } from "@/components/ui/button";
@@ -76,6 +80,7 @@ export interface SettingsDialogProps {
   locale: Locale;
   initialSection?: SettingsSectionId;
   appVersion?: string;
+  appUpdate?: Omit<AppUpdateSettingsProps, "locale" | "appVersion">;
 
   // General
   onLocaleChange: (locale: Locale) => void;
@@ -284,7 +289,8 @@ export function SettingsDialog({
   onOpenChange,
   locale,
   initialSection = "general",
-  appVersion = "2.0.0-beta.1",
+  appVersion = "2.0.0",
+  appUpdate,
   onLocaleChange,
   autoSave,
   onAutoSaveChange,
@@ -2552,6 +2558,14 @@ export function SettingsDialog({
                         : "基于 Tauri v2 + Rust 与 React 19 / CodeMirror 6 构建的原生轻量级 Hexo & Hugo 双引擎写作工作台。"}
                     </p>
                   </div>
+
+                  {appUpdate && (
+                    <AppUpdateSettings
+                      locale={locale}
+                      appVersion={appVersion}
+                      {...appUpdate}
+                    />
+                  )}
 
                   <div className="space-y-2">
                     <div className="text-xs font-semibold text-zinc-800">

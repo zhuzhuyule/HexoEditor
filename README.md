@@ -85,12 +85,17 @@
 - **Windows**：`.msi` / `.exe`
 - **Linux**：`.deb` / `.AppImage`
 
-### macOS Gatekeeper 放行说明
+### 自动更新
 
-当前开源版本暂未购买 Apple Developer 签名公证。首次将 `HexoEditor.app` 拖入「应用程序」打开时，如系统提示**「已损坏，无法打开」**或**「无法验证开发者」**，请在终端执行以下命令移除隔离属性后重新打开：
+应用启动后会自动检查 GitHub Releases 的最新正式版：发现新版本即在后台下载，下载完成后右下角提示「立即更新」，重启应用即完成覆盖安装，无需重新下载安装包。也可以在「设置 → 关于与快捷键 → 应用更新」里手动检查。更新包使用 Tauri Updater 私钥签名，安装前由应用内置的公钥校验。
+
+### macOS 签名与公证
+
+`2.0.0` 起 macOS 安装包均使用 Apple Developer ID 签名并完成公证（notarized + stapled），拖入「应用程序」后可直接打开，不再需要移除隔离属性。可以在终端自行验证：
 
 ```bash
-xattr -cr /Applications/HexoEditor.app
+codesign --verify --deep --strict /Applications/HexoEditor.app
+spctl --assess --type execute -vv /Applications/HexoEditor.app
 ```
 
 ---
@@ -143,9 +148,22 @@ pnpm build
 cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 
 # 4. 启动桌面端开发模式 / 构建安装包
+#    本地构建会同时生成签名的更新包，需要 updater 私钥（CI 从仓库 Secret 读取）
 pnpm tauri dev
-pnpm tauri build
+TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/hexoeditor.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" pnpm tauri build
 ```
+
+### 发布流程
+
+1. 同步更新 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本号与 `CHANGELOG.md`。
+2. 推送 `v*` Tag：[Release 工作流](.github/workflows/release.yml) 构建 Linux / Windows 安装包，签名更新包并直接发布为正式版（Tag 含 `-` 时标记为预发布）。
+3. 在配置好 Apple 签名与公证凭据的 Mac 上构建并上传 macOS 包：
+
+   ```bash
+   node scripts/release-macos.mjs --upload
+   ```
+
+   凭据放在仓库根目录的 `.env.release.local`（已被 gitignore），格式见脚本头部注释。脚本会签名、公证并 staple 两个架构的 `.dmg` 与更新包，再把 `darwin-*` 条目合并进 `latest.json`。
 
 ---
 
