@@ -16,7 +16,7 @@
 //   APPLE_PASSWORD=<app-specific password>
 //   APPLE_TEAM_ID=<team id>
 //   TAURI_SIGNING_PRIVATE_KEY=<path to the updater private key>
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -50,18 +50,25 @@ const CREDENTIALS = [
 
 function sh(command, args, options = {}) {
   const capture = options.capture ?? false;
-  try {
-    return execFileSync(command, args, {
-      cwd: options.cwd ?? ROOT,
-      env: options.env ?? process.env,
-      stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
-    }).toString();
-  } catch (error) {
-    const detail = capture ? String(error.stderr ?? "").trim() : "";
+  const result = spawnSync(command, args, {
+    cwd: options.cwd ?? ROOT,
+    env: options.env ?? process.env,
+    encoding: "utf8",
+    stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
+  });
+  if (result.error) {
+    throw new Error(`${command} could not start: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    const status = result.signal
+      ? `signal ${result.signal}`
+      : `exit code ${result.status}`;
+    const detail = capture ? String(result.stderr ?? "").trim() : "";
     throw new Error(
-      `${command} ${args.join(" ")} failed${detail ? `:\n${detail}` : ""}`
+      `${command} ${args.join(" ")} failed with ${status}${detail ? `:\n${detail}` : ""}`
     );
   }
+  return result.stdout ?? "";
 }
 
 function readEnvFile(file) {
@@ -153,12 +160,9 @@ function buildTarget(target, outputs, buildEnv) {
 
 function verifyGatekeeper(file, type) {
   const context = type === "open" ? ["--context", "context:primary-signature"] : [];
-  const verdict = sh(
-    "spctl",
-    ["--assess", "--type", type, ...context, "-v", file],
-    { capture: true }
-  );
-  console.log(`  Gatekeeper: ${verdict.trim().split("\n").join(" | ")}`);
+  console.log(`  Gatekeeper assessment of ${path.basename(file)}:`);
+  // `spctl -v` reports its verdict on stderr, so let it through untouched.
+  sh("spctl", ["--assess", "--type", type, ...context, "-v", file]);
 }
 
 function collectTarget(target, outputs) {
